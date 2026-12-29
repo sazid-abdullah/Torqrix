@@ -8,26 +8,105 @@ import {
 import {
   Box,
   Car,
+  Check,
   Gauge,
   Layers,
+  ListFilter,
   Moon,
+  Pencil,
   Plus,
+  Search,
   Sun,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
-import { DEFAULT_PAINT_COLOR } from './lib/carResolver';
+import { PartInspector } from './components/PartInspector';
+import { DEFAULT_PAINT_COLOR, evaluatePartHealth } from './lib/carResolver';
+import { deleteReceiptsForVehicle } from './lib/receiptStore';
 import { SceneViewport } from './scene/SceneViewport';
 import { useGarageStore } from './store/useGarageStore';
-import type { CurrencyCode, ViewMode } from './types/vehicle';
+import type {
+  CurrencyCode,
+  PartHealthEvaluation,
+  PartZone,
+  VehiclePart,
+  ViewMode,
+} from './types/vehicle';
 
 type ThemeMode = 'dark' | 'light';
+type ZoneFilter = 'all' | PartZone;
+type StatusFilter =
+  | 'all'
+  | 'attention'
+  | 'due_soon'
+  | 'repairing'
+  | 'replaced'
+  | 'stock';
 
 const VIEW_MODES: readonly { id: ViewMode; label: string }[] = [
   { id: 'exterior', label: 'Exterior' },
   { id: 'interior', label: 'Interior' },
   { id: 'xray', label: 'X-Ray' },
 ];
+
+const ZONE_FILTERS: readonly { id: ZoneFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'exterior', label: 'Exterior' },
+  { id: 'interior', label: 'Interior' },
+  { id: 'mechanical', label: 'Mechanical' },
+];
+
+const STATUS_FILTERS: readonly { id: StatusFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'attention', label: 'Attention' },
+  { id: 'due_soon', label: 'Due Soon' },
+  { id: 'repairing', label: 'Repairing' },
+  { id: 'replaced', label: 'Replaced' },
+  { id: 'stock', label: 'Stock' },
+];
+
+function getDirectoryBadge(health: PartHealthEvaluation): {
+  label: string;
+  tone: 'attention' | 'repairing' | 'replaced' | 'stock';
+} {
+  if (health.isOverdue) {
+    return { label: 'Overdue', tone: 'attention' };
+  }
+  if (health.effectiveStatus === 'attention') {
+    return { label: 'Attention', tone: 'attention' };
+  }
+  if (health.effectiveStatus === 'repairing') {
+    return { label: 'Repairing', tone: 'repairing' };
+  }
+  if (health.isDueSoon) {
+    return { label: 'Due Soon', tone: 'repairing' };
+  }
+  if (health.effectiveStatus === 'replaced') {
+    return { label: 'Replaced', tone: 'replaced' };
+  }
+  return { label: 'Stock', tone: 'stock' };
+}
+
+function getDirectorySubline(part: VehiclePart, health: PartHealthEvaluation): string {
+  if (health.kmRemaining !== null) {
+    return health.kmRemaining <= 0
+      ? `${Math.abs(health.kmRemaining).toLocaleString()} km overdue`
+      : `${health.kmRemaining.toLocaleString()} km left`;
+  }
+  if (health.daysRemaining !== null) {
+    return health.daysRemaining <= 0
+      ? `${Math.abs(health.daysRemaining)} d overdue`
+      : `${health.daysRemaining} d left`;
+  }
+  if (part.brand) {
+    return part.brand;
+  }
+  if (part.vendor?.storeName) {
+    return part.vendor.storeName;
+  }
+  return part.category;
+}
 
 export function App() {
   const vehicles = useGarageStore((s) => s.vehicles);
@@ -38,9 +117,12 @@ export function App() {
   const hydrate = useGarageStore((s) => s.hydrate);
   const addVehicle = useGarageStore((s) => s.addVehicle);
   const setActiveVehicle = useGarageStore((s) => s.setActiveVehicle);
+  const updateOdometer = useGarageStore((s) => s.updateOdometer);
   const setViewMode = useGarageStore((s) => s.setViewMode);
   const selectPart = useGarageStore((s) => s.selectPart);
   const removeVehicle = useGarageStore((s) => s.removeVehicle);
+
+  const maxVehicleYear = new Date().getFullYear() + 1;
 
   const [theme, setTheme] = useState<ThemeMode>('dark');
   const [year, setYear] = useState('2021');
@@ -49,6 +131,17 @@ export function App() {
   const [paintColor, setPaintColor] = useState(DEFAULT_PAINT_COLOR);
   const [odometerKm, setOdometerKm] = useState('42000');
   const [currency, setCurrency] = useState<CurrencyCode>('BDT');
+  const [confirmRemoveVehicleId, setConfirmRemoveVehicleId] = useState<string | null>(null);
+
+  // Inline odometer quick-edit state
+  const [editingOdometer, setEditingOdometer] = useState(false);
+  const [odometerDraft, setOdometerDraft] = useState('');
+  const [odometerError, setOdometerError] = useState<string | null>(null);
+
+  // Compact Parts Directory filters
+  const [partSearch, setPartSearch] = useState('');
+  const [zoneFilter, setZoneFilter] = useState<ZoneFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
   useEffect(() => {
     void hydrate();
@@ -62,6 +155,28 @@ export function App() {
     () => vehicles.find((v) => v.id === activeVehicleId) ?? vehicles[0] ?? null,
     [vehicles, activeVehicleId],
   );
+
+  const selectedPart = useMemo(
+    () => activeVehicle?.parts.find((p) => p.id === selectedPartId) ?? null,
+    [activeVehicle, selectedPartId],
+  );
+
+  // Reset inline odometer editor when active vehicle changes
+  useEffect(() => {
+    setEditingOdometer(false);
+    setOdometerError(null);
+    if (activeVehicle) {
+      setOdometerDraft(String(activeVehicle.odometerKm));
+    }
+  }, [activeVehicle?.id, activeVehicle?.odometerKm]);
+
+  const evaluatedParts = useMemo(() => {
+    if (!activeVehicle) return [];
+    return activeVehicle.parts.map((part) => ({
+      part,
+      health: evaluatePartHealth(part, activeVehicle.odometerKm),
+    }));
+  }, [activeVehicle]);
 
   const partZoneCounts = useMemo(() => {
     if (!activeVehicle) {
@@ -83,6 +198,46 @@ export function App() {
     };
   }, [activeVehicle]);
 
+  const filteredDirectoryParts = useMemo(() => {
+    const query = partSearch.trim().toLowerCase();
+    return evaluatedParts.filter(({ part, health }) => {
+      if (zoneFilter !== 'all' && part.zone !== zoneFilter) {
+        return false;
+      }
+      if (statusFilter === 'attention' && health.effectiveStatus !== 'attention') {
+        return false;
+      }
+      if (statusFilter === 'due_soon' && !health.isDueSoon) {
+        return false;
+      }
+      if (statusFilter === 'repairing' && health.effectiveStatus !== 'repairing') {
+        return false;
+      }
+      if (statusFilter === 'replaced' && health.effectiveStatus !== 'replaced') {
+        return false;
+      }
+      if (statusFilter === 'stock' && health.effectiveStatus !== 'stock') {
+        return false;
+      }
+      if (query.length > 0) {
+        const haystack = [
+          part.name,
+          part.category,
+          part.zone,
+          part.brand ?? '',
+          part.partNumber ?? '',
+          part.vendor?.storeName ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(query)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [evaluatedParts, partSearch, zoneFilter, statusFilter]);
+
   function handleAddVehicle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const parsedOdometer = Number(odometerKm);
@@ -98,9 +253,48 @@ export function App() {
     setModel('');
   }
 
+  function handleConfirmRemoveVehicle(vehicleId: string) {
+    removeVehicle(vehicleId);
+    void deleteReceiptsForVehicle(vehicleId);
+    setConfirmRemoveVehicleId(null);
+  }
+
+  function handleStartOdometerEdit() {
+    if (!activeVehicle) return;
+    setOdometerDraft(String(activeVehicle.odometerKm));
+    setOdometerError(null);
+    setEditingOdometer(true);
+  }
+
+  function handleSaveOdometer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeVehicle) return;
+    const parsed = Number(odometerDraft);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setOdometerError('Enter a valid non-negative km reading.');
+      return;
+    }
+    updateOdometer(activeVehicle.id, Math.round(parsed));
+    setEditingOdometer(false);
+    setOdometerError(null);
+  }
+
+  function handleDirectorySelectPart(part: VehiclePart) {
+    selectPart(part.id);
+    if (part.zone === 'interior') {
+      setViewMode('interior');
+    } else if (part.zone === 'mechanical') {
+      setViewMode('xray');
+    } else if (part.zone === 'exterior' && viewMode === 'interior') {
+      setViewMode('exterior');
+    }
+  }
+
   function handleToggleTheme() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
+
+  const inspectorOpen = Boolean(activeVehicle && selectedPart);
 
   return (
     <div className="torqrix-app">
@@ -132,8 +326,8 @@ export function App() {
         </div>
       </header>
 
-      <main className="workspace-shell">
-        <aside className="panel-card" aria-label="Garage controls">
+      <main className={`workspace-shell ${inspectorOpen ? 'has-inspector' : ''}`}>
+        <aside className="panel-card garage-sidebar" aria-label="Garage controls">
           <div className="panel-header">
             <h2 className="panel-title">
               <Car size={16} aria-hidden="true" />
@@ -145,6 +339,7 @@ export function App() {
             <div className="vehicle-list" role="list" aria-label="Saved vehicles">
               {vehicles.map((vehicle) => {
                 const isActive = activeVehicle?.id === vehicle.id;
+                const isConfirmingRemove = confirmRemoveVehicleId === vehicle.id;
                 const dotStyle = {
                   '--vehicle-paint': vehicle.paintColor,
                 } as CSSProperties;
@@ -153,7 +348,10 @@ export function App() {
                     <button
                       type="button"
                       className={`vehicle-chip ${isActive ? 'is-active' : ''}`}
-                      onClick={() => setActiveVehicle(vehicle.id)}
+                      onClick={() => {
+                        setActiveVehicle(vehicle.id);
+                        setConfirmRemoveVehicleId(null);
+                      }}
                     >
                       <span className="vehicle-chip-main">
                         <span className="paint-dot" style={dotStyle} aria-hidden="true" />
@@ -161,15 +359,34 @@ export function App() {
                       </span>
                       <span className="vehicle-chip-meta">{vehicle.archetype}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="icon-danger-btn"
-                      onClick={() => removeVehicle(vehicle.id)}
-                      aria-label={`Remove ${vehicle.displayName}`}
-                      title={`Remove ${vehicle.displayName}`}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    {isConfirmingRemove ? (
+                      <div className="inline-confirm-row" role="group" aria-label={`Confirm remove ${vehicle.displayName}`}>
+                        <button
+                          type="button"
+                          className="danger-confirm-btn"
+                          onClick={() => handleConfirmRemoveVehicle(vehicle.id)}
+                        >
+                          Remove
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-cancel-btn"
+                          onClick={() => setConfirmRemoveVehicleId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className="icon-danger-btn"
+                        onClick={() => setConfirmRemoveVehicleId(vehicle.id)}
+                        aria-label={`Remove ${vehicle.displayName}`}
+                        title={`Remove ${vehicle.displayName}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -191,7 +408,7 @@ export function App() {
                   className="field-input"
                   type="number"
                   min={1950}
-                  max={2027}
+                  max={maxVehicleYear}
                   value={year}
                   onChange={(e) => setYear(e.target.value)}
                   required
@@ -284,10 +501,71 @@ export function App() {
                     <h2 className="spec-vehicle-name">{activeVehicle.displayName}</h2>
                     <span className="archetype-badge">{activeVehicle.archetype}</span>
                   </div>
-                  <span className="garage-pill">
-                    <Gauge size={14} aria-hidden="true" />
-                    {activeVehicle.odometerKm.toLocaleString()} km · {activeVehicle.currency}
-                  </span>
+
+                  <div className="odometer-control">
+                    {editingOdometer ? (
+                      <form className="odometer-edit-form" onSubmit={handleSaveOdometer}>
+                        <label className="sr-only" htmlFor="inline-odometer-input">
+                          Odometer in kilometers
+                        </label>
+                        <input
+                          id="inline-odometer-input"
+                          className="odometer-edit-input"
+                          type="number"
+                          min={0}
+                          step={1}
+                          value={odometerDraft}
+                          onChange={(e) => {
+                            setOdometerDraft(e.target.value);
+                            setOdometerError(null);
+                          }}
+                          autoFocus
+                        />
+                        <span className="odometer-unit">km</span>
+                        <button
+                          type="submit"
+                          className="odometer-save-btn"
+                          aria-label="Save odometer"
+                        >
+                          <Check size={14} aria-hidden="true" />
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-cancel-btn"
+                          onClick={() => {
+                            setEditingOdometer(false);
+                            setOdometerError(null);
+                          }}
+                          aria-label="Cancel odometer edit"
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="odometer-pill-group">
+                        <span className="garage-pill">
+                          <Gauge size={14} aria-hidden="true" />
+                          <strong>{activeVehicle.odometerKm.toLocaleString()} km</strong>
+                          <span>· {activeVehicle.currency}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="odometer-edit-btn"
+                          onClick={handleStartOdometerEdit}
+                          aria-label="Quick edit odometer"
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                          <span>Edit km</span>
+                        </button>
+                      </div>
+                    )}
+                    {odometerError && (
+                      <span className="inline-feedback inline-feedback--error" role="alert">
+                        {odometerError}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="spec-metrics-grid">
@@ -396,7 +674,134 @@ export function App() {
               </div>
             )}
           </div>
+
+          {activeVehicle && (
+            <section
+              className="panel-card parts-directory"
+              aria-label="Searchable parts directory"
+            >
+              <div className="directory-header">
+                <h2 className="panel-title">
+                  <ListFilter size={16} aria-hidden="true" />
+                  Parts Directory
+                </h2>
+                <span className="directory-count">
+                  {filteredDirectoryParts.length} of {activeVehicle.parts.length} parts
+                </span>
+              </div>
+
+              <div className="directory-controls">
+                <div className="directory-search-wrap">
+                  <Search
+                    size={15}
+                    className="directory-search-icon"
+                    aria-hidden="true"
+                  />
+                  <input
+                    className="directory-search-input"
+                    type="search"
+                    placeholder="Search part name, category, brand, OEM #, or vendor..."
+                    value={partSearch}
+                    onChange={(e) => setPartSearch(e.target.value)}
+                    aria-label="Search vehicle parts"
+                  />
+                </div>
+
+                <div className="filter-pill-groups">
+                  <div className="filter-pill-row" role="group" aria-label="Filter by zone">
+                    {ZONE_FILTERS.map((z) => (
+                      <button
+                        key={z.id}
+                        type="button"
+                        aria-pressed={zoneFilter === z.id}
+                        className={`filter-pill ${zoneFilter === z.id ? 'is-active' : ''}`}
+                        onClick={() => setZoneFilter(z.id)}
+                      >
+                        {z.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="filter-pill-row" role="group" aria-label="Filter by status">
+                    {STATUS_FILTERS.map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        aria-pressed={statusFilter === s.id}
+                        className={`filter-pill filter-pill--status-${s.id} ${
+                          statusFilter === s.id ? 'is-active' : ''
+                        }`}
+                        onClick={() => setStatusFilter(s.id)}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {filteredDirectoryParts.length === 0 ? (
+                <div className="directory-empty">
+                  <p className="panel-subtitle">
+                    No parts match the current search and filters.
+                  </p>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() => {
+                      setPartSearch('');
+                      setZoneFilter('all');
+                      setStatusFilter('all');
+                    }}
+                  >
+                    Reset Filters
+                  </button>
+                </div>
+              ) : (
+                <div className="parts-grid">
+                  {filteredDirectoryParts.map(({ part, health }) => {
+                    const badge = getDirectoryBadge(health);
+                    const isSelected = selectedPartId === part.id;
+                    return (
+                      <button
+                        key={part.id}
+                        type="button"
+                        className={`part-dir-card ${isSelected ? 'is-selected' : ''}`}
+                        onClick={() => handleDirectorySelectPart(part)}
+                        aria-pressed={isSelected}
+                      >
+                        <div className="part-dir-top">
+                          <span className="part-dir-name">{part.name}</span>
+                          <span
+                            className={`scene-status-chip scene-status-chip--${badge.tone}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div className="part-dir-bottom">
+                          <span className="part-dir-zone">{part.zone}</span>
+                          <span className="part-dir-sub">
+                            {getDirectorySubline(part, health)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
         </section>
+
+        {activeVehicle && selectedPart && (
+          <PartInspector
+            vehicle={activeVehicle}
+            part={selectedPart}
+            viewMode={viewMode}
+            onChangeViewMode={setViewMode}
+            onClose={() => selectPart(null)}
+          />
+        )}
       </main>
     </div>
   );

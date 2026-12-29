@@ -162,3 +162,17 @@ export interface NewPartServiceRecordInput {
   notes?: string;
   resultingStatus?: PartStatus;
 }
+
+export interface ReceiptPhotoMeta {
+  id: string;
+  vehicleId: string;
+  partId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface ReceiptPhotoRecord extends ReceiptPhotoMeta {
+  dataUrl: string;
+}

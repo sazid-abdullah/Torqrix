@@ -12,6 +12,24 @@ export type NormalizedAnchor = [number, number, number];
 
 export type ServiceActionType = 'inspected' | 'repaired' | 'replaced' | 'serviced';
 
+export type CustomModelSource = 'glb' | 'sketchfab-embed';
+
+export type ModelRotationYDeg = 0 | 90 | 180 | 270;
+
+export type VehicleRenderSource = 'procedural' | 'custom';
+
+export interface VehicleCustomModelMeta {
+  source: CustomModelSource;
+  name: string;
+  fileName?: string;
+  sizeBytes?: number;
+  rotationYDeg: ModelRotationYDeg;
+  sketchfabUid?: string;
+  sketchfabAuthor?: string;
+  sketchfabUrl?: string;
+  addedAt: string;
+}
+
 export interface PartVendor {
   url?: string;
   storeName: string;
@@ -99,6 +117,8 @@ export interface Vehicle {
   createdAt: string;
   updatedAt: string;
   parts: VehiclePart[];
+  customModel?: VehicleCustomModelMeta;
+  renderSource?: VehicleRenderSource;
 }
 
 export interface CarProfileInput {

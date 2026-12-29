@@ -676,8 +676,10 @@ textarea {
 }
 
 .scene-viewport-wrap > .scene-hud-top-left,
+.scene-viewport-wrap > .scene-hud-top-right,
 .scene-viewport-wrap > .scene-legend,
-.scene-viewport-wrap > .scene-hud-bottom-right {
+.scene-viewport-wrap > .scene-hud-bottom-right,
+.scene-viewport-wrap > .sketchfab-embed-bar {
   width: auto;
   height: auto;
 }
@@ -2013,5 +2015,517 @@ textarea {
 
   .odometer-control {
     align-items: flex-start;
+  }
+}
+
+/* Hybrid 3D Model Controls, Custom GLB HUD & Sketchfab Embed */
+.viewport-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.model-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.72rem;
+  border-radius: 0.52rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.model-trigger-btn:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.model-trigger-btn.is-custom-active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.model-trigger-tag {
+  padding: 0.08rem 0.38rem;
+  border-radius: 999px;
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.scene-hud-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.scene-hud-btn--accent {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
+.scene-hud-btn--accent:hover,
+.scene-hud-btn--accent.is-active {
+  border-color: var(--accent-hover);
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
+.scene-hud-top-right {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 12;
+  max-width: min(380px, calc(100% - 1.5rem));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.45rem;
+}
+
+.scene-glb-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.62rem 0.78rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--status-warn);
+  background-color: var(--hud-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-card);
+  font-size: 0.76rem;
+}
+
+.scene-glb-banner-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  color: var(--status-warn);
+  line-height: 1.4;
+}
+
+.scene-glb-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.scene-pin-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.58rem;
+  border: 1px solid var(--accent-primary);
+  background-color: var(--hud-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-card);
+  font-size: 0.76rem;
+}
+
+/* Sandboxed Sketchfab Embed Viewport */
+.sketchfab-embed-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.sketchfab-embed-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.65rem 0.9rem;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.sketchfab-embed-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.sketchfab-embed-name {
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.sketchfab-embed-author {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.sketchfab-embed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.sketchfab-bar-btn {
+  padding: 0.42rem 0.72rem;
+  font-size: 0.77rem;
+}
+
+.sketchfab-embed-iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  display: block;
+  background-color: var(--bg-canvas);
+}
+
+/* 3D Model Source Modal (Opaque, Solid Scrim) */
+.model-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background-color: var(--scrim-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.model-modal {
+  width: min(860px, 100%);
+  max-height: 90vh;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.9rem;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.model-modal-header {
+  padding: 1rem 1.2rem;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-shrink: 0;
+}
+
+.model-modal-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.model-modal-title {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.model-modal-subtitle {
+  margin: 0;
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.model-modal-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1.1rem 1.2rem 1.4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.model-section {
+  padding: 0.95rem 1rem;
+  border-radius: 0.72rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.model-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.model-section-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.model-section-copy {
+  margin: 0;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.model-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--status-ok);
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok);
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.model-hint-badge {
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.model-procedural-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+/* Custom .GLB Drag-and-Drop Zone */
+.glb-dropzone {
+  padding: 1.25rem 1rem;
+  border-radius: 0.68rem;
+  border: 1.5px dashed var(--border-strong);
+  background-color: var(--bg-input);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.65rem;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.glb-dropzone.is-drag-active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+}
+
+.glb-dropzone.is-busy {
+  opacity: 0.7;
+}
+
+.glb-dropzone-icon {
+  color: var(--accent-primary);
+}
+
+.glb-dropzone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.82rem;
+  color: var(--text-primary);
+}
+
+.glb-dropzone-text span {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.glb-active-card {
+  padding: 0.78rem 0.88rem;
+  border-radius: 0.62rem;
+  border: 1px solid var(--accent-primary);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.glb-active-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.glb-active-name {
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.glb-active-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.glb-active-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+/* Sketchfab Search & Results Grid */
+.sketchfab-search-bar {
+  display: flex;
+  gap: 0.55rem;
+  align-items: stretch;
+}
+
+.sketchfab-search-input-wrap {
+  flex: 1;
+}
+
+.sketchfab-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.75rem;
+}
+
+.sketchfab-card {
+  border-radius: 0.68rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.sketchfab-thumb-wrap {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background-color: var(--bg-canvas);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sketchfab-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sketchfab-thumb-placeholder {
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sketchfab-card-body {
+  padding: 0.72rem 0.78rem 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+  flex: 1;
+}
+
+.sketchfab-card-title {
+  margin: 0;
+  font-size: 0.83rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sketchfab-card-author {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.sketchfab-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sketchfab-meta-pill {
+  padding: 0.14rem 0.46rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 600;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sketchfab-card-actions {
+  margin-top: auto;
+  padding-top: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.sketchfab-action-btn {
+  width: 100%;
+  text-decoration: none;
+  padding: 0.48rem 0.65rem;
+  font-size: 0.76rem;
+}
+
+@media (max-width: 768px) {
+  .sketchfab-search-bar {
+    flex-direction: column;
+  }
+
+  .model-trigger-btn,
+  .scene-hud-btn,
+  .sketchfab-action-btn,
+  .sketchfab-bar-btn {
+    min-height: 44px;
   }
 }

@@ -14,12 +14,26 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeft,
   Crosshair,
+  MapPin,
   RotateCcw,
+  RotateCw,
+  Upload,
   X,
 } from 'lucide-react';
 import * as THREE from 'three';
-import type { Vehicle, VehiclePart, ViewMode } from '../types/vehicle';
+import {
+  buildSketchfabEmbedUrl,
+  loadVehicleModel,
+} from '../lib/modelStore';
+import type {
+  NormalizedAnchor,
+  Vehicle,
+  VehiclePart,
+  ViewMode,
+} from '../types/vehicle';
+import { CustomGlbCar } from './CustomGlbCar';
 import { ProceduralCar } from './ProceduralCar';
 import {
   SCENE_PALETTE,
@@ -33,6 +47,10 @@ export interface SceneViewportProps {
   selectedPartId: string | null;
   theme: 'dark' | 'light';
   onSelectPart: (partId: string | null) => void;
+  onRotateCustomModel?: () => void;
+  onMovePartAnchor?: (partId: string, anchor: NormalizedAnchor) => void;
+  onSwitchToProcedural?: () => void;
+  onOpenModelModal?: () => void;
 }
 
 interface ErrorBoundaryProps {
@@ -210,18 +228,99 @@ export function SceneViewport({
   selectedPartId,
   theme,
   onSelectPart,
+  onRotateCustomModel,
+  onMovePartAnchor,
+  onSwitchToProcedural,
+  onOpenModelModal,
 }: SceneViewportProps) {
   const [showPins, setShowPins] = useState(true);
   const [heatmapEnabled, setHeatmapEnabled] = useState(true);
   const [hoveredPartId, setHoveredPartId] = useState<string | null>(null);
   const [resetNonce, setResetNonce] = useState(0);
 
+  const [glbBuffer, setGlbBuffer] = useState<ArrayBuffer | null>(null);
+  const [glbLoading, setGlbLoading] = useState(false);
+  const [glbError, setGlbError] = useState<string | null>(null);
+  const [pinAdjustMode, setPinAdjustMode] = useState(false);
+
+  const isCustomGlb =
+    vehicle.renderSource === 'custom' && vehicle.customModel?.source === 'glb';
+
+  const sketchfabEmbedUrl = useMemo(() => {
+    if (
+      vehicle.renderSource !== 'custom' ||
+      vehicle.customModel?.source !== 'sketchfab-embed' ||
+      !vehicle.customModel.sketchfabUid
+    ) {
+      return null;
+    }
+    return buildSketchfabEmbedUrl(vehicle.customModel.sketchfabUid, theme);
+  }, [vehicle.renderSource, vehicle.customModel, theme]);
+
+  // Load offline-cached .GLB binary buffer from dedicated IndexedDB when active
   useEffect(() => {
-    document.body.style.cursor = hoveredPartId ? 'pointer' : 'auto';
+    let cancelled = false;
+
+    if (!isCustomGlb) {
+      setGlbBuffer(null);
+      setGlbLoading(false);
+      setGlbError(null);
+      setPinAdjustMode(false);
+      return;
+    }
+
+    setGlbLoading(true);
+    setGlbError(null);
+
+    loadVehicleModel(vehicle.id)
+      .then((buffer) => {
+        if (cancelled) return;
+        if (!buffer) {
+          setGlbBuffer(null);
+          setGlbError(
+            'Cached .GLB model was not found in this browser — showing Procedural Twin.',
+          );
+        } else {
+          setGlbBuffer(buffer);
+          setGlbError(null);
+        }
+        setGlbLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setGlbBuffer(null);
+        setGlbError(
+          'Unable to load cached .GLB from IndexedDB — showing Procedural Twin.',
+        );
+        setGlbLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCustomGlb, vehicle.id, vehicle.customModel?.addedAt]);
+
+  const renderingCustomGlb =
+    isCustomGlb && glbBuffer !== null && glbError === null;
+
+  useEffect(() => {
+    if (!renderingCustomGlb || !selectedPartId) {
+      setPinAdjustMode(false);
+    }
+  }, [renderingCustomGlb, selectedPartId]);
+
+  useEffect(() => {
+    if (pinAdjustMode && selectedPartId) {
+      document.body.style.cursor = 'crosshair';
+    } else if (hoveredPartId) {
+      document.body.style.cursor = 'pointer';
+    } else {
+      document.body.style.cursor = 'auto';
+    }
     return () => {
       document.body.style.cursor = 'auto';
     };
-  }, [hoveredPartId]);
+  }, [hoveredPartId, pinAdjustMode, selectedPartId]);
 
   // Clear stale hover state when switching vehicles or modes
   useEffect(() => {
@@ -266,9 +365,23 @@ export function SceneViewport({
   );
 
   const handleResetView = useCallback(() => {
+    setPinAdjustMode(false);
     onSelectPart(null);
     setResetNonce((n) => n + 1);
   }, [onSelectPart]);
+
+  const handleGlbParseError = useCallback((message: string) => {
+    setGlbError(message);
+    setPinAdjustMode(false);
+  }, []);
+
+  const handleMoveSelectedPin = useCallback(
+    (anchor: NormalizedAnchor) => {
+      if (!selectedPartId) return;
+      onMovePartAnchor?.(selectedPartId, anchor);
+    },
+    [selectedPartId, onMovePartAnchor],
+  );
 
   const initialPreset = useMemo(
     () => getCameraPreset(viewMode, vehicle.dimensions, selectedPart),
@@ -276,6 +389,59 @@ export function SceneViewport({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [vehicle.id],
   );
+
+  // Sandboxed Sketchfab 3D Preview Embed Mode
+  if (sketchfabEmbedUrl && vehicle.customModel) {
+    return (
+      <div
+        className="scene-viewport-wrap sketchfab-embed-wrap"
+        aria-label={`Sketchfab 3D preview of ${vehicle.customModel.name}`}
+      >
+        <div className="sketchfab-embed-bar">
+          <div className="sketchfab-embed-meta">
+            <span className="model-active-pill">Sketchfab 3D Preview</span>
+            <strong className="sketchfab-embed-name">{vehicle.customModel.name}</strong>
+            {vehicle.customModel.sketchfabAuthor && (
+              <span className="sketchfab-embed-author">
+                by {vehicle.customModel.sketchfabAuthor}
+              </span>
+            )}
+          </div>
+          <div className="sketchfab-embed-actions">
+            {onSwitchToProcedural && (
+              <button
+                type="button"
+                className="primary-btn sketchfab-bar-btn"
+                onClick={onSwitchToProcedural}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>Back to Interactive Twin</span>
+              </button>
+            )}
+            {onOpenModelModal && (
+              <button
+                type="button"
+                className="secondary-btn sketchfab-bar-btn"
+                onClick={onOpenModelModal}
+              >
+                <Upload size={14} aria-hidden="true" />
+                <span>Upload .GLB</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <iframe
+          className="sketchfab-embed-iframe"
+          src={sketchfabEmbedUrl}
+          title={`Sketchfab 3D Preview: ${vehicle.customModel.name}`}
+          sandbox="allow-scripts allow-same-origin allow-popups"
+          allow="autoplay; fullscreen; xr-spatial-tracking"
+          referrerPolicy="no-referrer"
+        />
+      </div>
+    );
+  }
 
   const isDark = theme === 'dark';
   const canvasBg = isDark ? SCENE_PALETTE.canvasBgDark : SCENE_PALETTE.canvasBgLight;
@@ -303,7 +469,11 @@ export function SceneViewport({
             far: 120,
           }}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
-          onPointerMissed={() => onSelectPart(null)}
+          onPointerMissed={() => {
+            if (!pinAdjustMode) {
+              onSelectPart(null);
+            }
+          }}
         >
           <color attach="background" args={[canvasBg]} />
 
@@ -354,17 +524,36 @@ export function SceneViewport({
             infiniteGrid
           />
 
-          <ProceduralCar
-            vehicle={vehicle}
-            viewMode={viewMode}
-            selectedPartId={selectedPartId}
-            hoveredPartId={hoveredPartId}
-            showPins={showPins}
-            heatmapEnabled={heatmapEnabled}
-            onSelectPart={handleSelectPart}
-            onHoverPart={handleHoverPart}
-            onUnhoverPart={handleUnhoverPart}
-          />
+          {renderingCustomGlb && glbBuffer ? (
+            <CustomGlbCar
+              vehicle={vehicle}
+              modelBuffer={glbBuffer}
+              rotationYDeg={vehicle.customModel?.rotationYDeg ?? 0}
+              viewMode={viewMode}
+              selectedPartId={selectedPartId}
+              hoveredPartId={hoveredPartId}
+              showPins={showPins}
+              heatmapEnabled={heatmapEnabled}
+              pinAdjustMode={pinAdjustMode}
+              onSelectPart={handleSelectPart}
+              onHoverPart={handleHoverPart}
+              onUnhoverPart={handleUnhoverPart}
+              onMoveSelectedPin={handleMoveSelectedPin}
+              onParseError={handleGlbParseError}
+            />
+          ) : (
+            <ProceduralCar
+              vehicle={vehicle}
+              viewMode={viewMode}
+              selectedPartId={selectedPartId}
+              hoveredPartId={hoveredPartId}
+              showPins={showPins}
+              heatmapEnabled={heatmapEnabled}
+              onSelectPart={handleSelectPart}
+              onHoverPart={handleHoverPart}
+              onUnhoverPart={handleUnhoverPart}
+            />
+          )}
 
           <CameraRig
             vehicle={vehicle}
@@ -403,7 +592,94 @@ export function SceneViewport({
           <RotateCcw size={14} aria-hidden="true" />
           <span>Reset View</span>
         </button>
+
+        {renderingCustomGlb && onRotateCustomModel && (
+          <button
+            type="button"
+            className="scene-hud-btn"
+            onClick={onRotateCustomModel}
+            title="Rotate custom .GLB 90° to align front with +Z"
+          >
+            <RotateCw size={14} aria-hidden="true" />
+            <span>Rotate 90°</span>
+          </button>
+        )}
+
+        {renderingCustomGlb && onMovePartAnchor && (
+          <button
+            type="button"
+            className={`scene-hud-btn ${
+              pinAdjustMode ? 'scene-hud-btn--accent is-active' : ''
+            }`}
+            aria-pressed={pinAdjustMode}
+            disabled={!selectedPart}
+            onClick={() => setPinAdjustMode((prev) => !prev)}
+            title={
+              selectedPart
+                ? `Click on the .GLB surface to move ${selectedPart.name}'s 3D pin`
+                : 'Select a part first to move its 3D pin'
+            }
+          >
+            <MapPin size={14} aria-hidden="true" />
+            <span>{pinAdjustMode ? 'Placing Pin...' : 'Move Pin'}</span>
+          </button>
+        )}
       </div>
+
+      {/* Top-Right Status / Calibration / Error Notices */}
+      {(glbLoading || glbError || (renderingCustomGlb && pinAdjustMode && selectedPart)) && (
+        <div className="scene-hud-top-right" aria-live="polite">
+          {glbLoading && (
+            <div className="scene-hint-pill">Loading cached .GLB model...</div>
+          )}
+
+          {glbError && (
+            <div className="scene-glb-banner" role="alert">
+              <div className="scene-glb-banner-text">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>{glbError}</span>
+              </div>
+              <div className="scene-glb-banner-actions">
+                {onSwitchToProcedural && (
+                  <button
+                    type="button"
+                    className="scene-clear-btn"
+                    onClick={onSwitchToProcedural}
+                  >
+                    Use Procedural Twin
+                  </button>
+                )}
+                {onOpenModelModal && (
+                  <button
+                    type="button"
+                    className="scene-clear-btn"
+                    onClick={onOpenModelModal}
+                  >
+                    3D Model
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {renderingCustomGlb && pinAdjustMode && selectedPart && (
+            <div className="scene-pin-banner" role="status">
+              <MapPin size={14} aria-hidden="true" />
+              <span>
+                Click anywhere on the car to place <strong>{selectedPart.name}</strong>&apos;s
+                pin
+              </span>
+              <button
+                type="button"
+                className="scene-clear-btn"
+                onClick={() => setPinAdjustMode(false)}
+              >
+                Done
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom-Left Status Legend */}
       <div className="scene-legend" aria-label="Part status legend">

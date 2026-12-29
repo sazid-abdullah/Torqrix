@@ -1,7 +1,9 @@
 import type {
   BodyArchetype,
   CurrencyCode,
+  CustomModelSource,
   MechanicCheck,
+  ModelRotationYDeg,
   NormalizedAnchor,
   PartServiceRecord,
   PartStatus,
@@ -9,8 +11,10 @@ import type {
   PartZone,
   ServiceActionType,
   Vehicle,
+  VehicleCustomModelMeta,
   VehicleDimensions,
   VehiclePart,
+  VehicleRenderSource,
   ViewMode,
 } from '../types/vehicle';
 
@@ -57,6 +61,11 @@ const VALID_SERVICE_ACTIONS = new Set<ServiceActionType>([
   'replaced',
   'serviced',
 ]);
+const VALID_MODEL_SOURCES = new Set<CustomModelSource>(['glb', 'sketchfab-embed']);
+const VALID_ROTATIONS_Y = new Set<ModelRotationYDeg>([0, 90, 180, 270]);
+const VALID_RENDER_SOURCES = new Set<VehicleRenderSource>(['procedural', 'custom']);
+const SKETCHFAB_UID_STORAGE_RE = /^[a-f0-9]{16,64}$/i;
+const HTTPS_URL_RE = /^https:\/\//i;
 
 const memoryStore = new Map<string, string>();
 
@@ -246,6 +255,60 @@ function validateDimensions(raw: unknown): VehicleDimensions | null {
   };
 }
 
+function validateCustomModel(raw: unknown): VehicleCustomModelMeta | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  if (
+    typeof raw.source !== 'string' ||
+    !VALID_MODEL_SOURCES.has(raw.source as CustomModelSource) ||
+    typeof raw.name !== 'string' ||
+    raw.name.trim().length === 0 ||
+    typeof raw.addedAt !== 'string' ||
+    raw.addedAt.trim().length === 0 ||
+    typeof raw.rotationYDeg !== 'number' ||
+    !VALID_ROTATIONS_Y.has(raw.rotationYDeg as ModelRotationYDeg)
+  ) {
+    return undefined;
+  }
+
+  const source = raw.source as CustomModelSource;
+  let sketchfabUid: string | undefined;
+  if (typeof raw.sketchfabUid === 'string') {
+    const trimmedUid = raw.sketchfabUid.trim();
+    if (SKETCHFAB_UID_STORAGE_RE.test(trimmedUid)) {
+      sketchfabUid = trimmedUid;
+    }
+  }
+  if (source === 'sketchfab-embed' && !sketchfabUid) {
+    return undefined;
+  }
+
+  let sketchfabUrl: string | undefined;
+  if (typeof raw.sketchfabUrl === 'string' && HTTPS_URL_RE.test(raw.sketchfabUrl.trim())) {
+    try {
+      const parsed = new URL(raw.sketchfabUrl.trim());
+      if (parsed.protocol === 'https:' && parsed.hostname.length > 0) {
+        sketchfabUrl = parsed.href;
+      }
+    } catch {
+      sketchfabUrl = undefined;
+    }
+  }
+
+  return {
+    source,
+    name: raw.name.trim(),
+    fileName: asOptionalString(raw.fileName),
+    sizeBytes: asOptionalNonNegativeNumber(raw.sizeBytes),
+    rotationYDeg: raw.rotationYDeg as ModelRotationYDeg,
+    sketchfabUid,
+    sketchfabAuthor: asOptionalString(raw.sketchfabAuthor),
+    sketchfabUrl,
+    addedAt: raw.addedAt,
+  };
+}
+
 function validateVehicle(raw: unknown): Vehicle | null {
   if (!isRecord(raw)) {
     return null;
@@ -281,6 +344,15 @@ function validateVehicle(raw: unknown): Vehicle | null {
     }
   }
 
+  const customModel = validateCustomModel(raw.customModel);
+  const rawRenderSource =
+    typeof raw.renderSource === 'string' &&
+    VALID_RENDER_SOURCES.has(raw.renderSource as VehicleRenderSource)
+      ? (raw.renderSource as VehicleRenderSource)
+      : undefined;
+  const renderSource: VehicleRenderSource | undefined =
+    rawRenderSource === 'custom' && !customModel ? undefined : rawRenderSource;
+
   return {
     id: raw.id,
     year: Math.trunc(raw.year),
@@ -296,6 +368,8 @@ function validateVehicle(raw: unknown): Vehicle | null {
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
     parts,
+    customModel,
+    renderSource,
   };
 }
 

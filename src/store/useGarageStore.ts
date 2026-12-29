@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_PART_TEMPLATES } from '../data/defaultParts';
 import { createVehicleFromInput, generateSafeId } from '../lib/carResolver';
 import {
   loadGarageState,
@@ -7,11 +8,15 @@ import {
 } from '../lib/storage';
 import type {
   CreateVehicleInput,
+  ModelRotationYDeg,
   NewPartServiceRecordInput,
+  NormalizedAnchor,
   PartServiceRecord,
   PartStatus,
   Vehicle,
+  VehicleCustomModelMeta,
   VehiclePartPatch,
+  VehicleRenderSource,
   ViewMode,
 } from '../types/vehicle';
 
@@ -33,6 +38,19 @@ export interface GarageState {
     partId: string,
     record: NewPartServiceRecordInput,
   ) => PartServiceRecord | null;
+  setVehicleCustomModel: (
+    vehicleId: string,
+    meta: VehicleCustomModelMeta | null,
+    renderSource?: VehicleRenderSource,
+  ) => void;
+  setVehicleRenderSource: (vehicleId: string, source: VehicleRenderSource) => void;
+  rotateVehicleCustomModel: (vehicleId: string, deltaDeg?: number) => void;
+  updatePartAnchor: (
+    vehicleId: string,
+    partId: string,
+    anchor: NormalizedAnchor,
+  ) => void;
+  resetPartAnchors: (vehicleId: string) => void;
   removeVehicle: (id: string) => void;
 }
 
@@ -81,6 +99,32 @@ function resolveStatusAfterService(
   return currentStatus;
 }
 
+function clampAnchorAxis(
+  value: number,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  const clamped = Math.min(max, Math.max(min, value));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function normalizeRotationYDeg(deg: number): ModelRotationYDeg {
+  const safe = Number.isFinite(deg) ? Math.round(deg / 90) * 90 : 0;
+  const mod = ((safe % 360) + 360) % 360;
+  if (mod === 90 || mod === 180 || mod === 270) {
+    return mod;
+  }
+  return 0;
+}
+
+const DEFAULT_ANCHOR_BY_PART_ID = new Map<string, NormalizedAnchor>(
+  DEFAULT_PART_TEMPLATES.map((tpl) => [tpl.id, tpl.anchor]),
+);
+
 export const useGarageStore = create<GarageState>((set, get) => ({
   vehicles: [],
   activeVehicleId: null,
@@ -90,12 +134,59 @@ export const useGarageStore = create<GarageState>((set, get) => ({
 
   hydrate: async () => {
     const loaded = await loadGarageState();
-    set({
-      vehicles: loaded.vehicles,
-      activeVehicleId: loaded.activeVehicleId,
-      viewMode: loaded.viewMode,
-      selectedPartId: loaded.selectedPartId,
-      hydrated: true,
+    set((current) => {
+      if (current.vehicles.length === 0) {
+        return {
+          vehicles: loaded.vehicles,
+          activeVehicleId: loaded.activeVehicleId,
+          viewMode: loaded.viewMode,
+          selectedPartId: loaded.selectedPartId,
+          hydrated: true,
+        };
+      }
+
+      const inMemoryById = new Map(current.vehicles.map((v) => [v.id, v]));
+      const mergedVehicles: Vehicle[] = [];
+      const seenIds = new Set<string>();
+
+      for (const loadedVehicle of loaded.vehicles) {
+        mergedVehicles.push(inMemoryById.get(loadedVehicle.id) ?? loadedVehicle);
+        seenIds.add(loadedVehicle.id);
+      }
+      for (const memVehicle of current.vehicles) {
+        if (!seenIds.has(memVehicle.id)) {
+          mergedVehicles.push(memVehicle);
+          seenIds.add(memVehicle.id);
+        }
+      }
+
+      const activeVehicleId =
+        current.activeVehicleId &&
+        mergedVehicles.some((v) => v.id === current.activeVehicleId)
+          ? current.activeVehicleId
+          : loaded.activeVehicleId &&
+              mergedVehicles.some((v) => v.id === loaded.activeVehicleId)
+            ? loaded.activeVehicleId
+            : (mergedVehicles[0]?.id ?? null);
+
+      const activeVehicle =
+        mergedVehicles.find((v) => v.id === activeVehicleId) ?? null;
+      const selectedPartId =
+        activeVehicle &&
+        current.selectedPartId &&
+        activeVehicle.parts.some((p) => p.id === current.selectedPartId)
+          ? current.selectedPartId
+          : null;
+
+      const next = {
+        vehicles: mergedVehicles,
+        activeVehicleId,
+        viewMode: current.viewMode,
+        selectedPartId,
+        hydrated: true,
+      };
+      enqueuePersist(next);
+      return next;
     });
   },
 
@@ -326,6 +417,180 @@ export const useGarageStore = create<GarageState>((set, get) => ({
     });
 
     return record;
+  },
+
+  setVehicleCustomModel: (vehicleId, meta, renderSource) => {
+    const nowIso = new Date().toISOString();
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId) {
+          return vehicle;
+        }
+        changed = true;
+        if (meta === null) {
+          return {
+            ...vehicle,
+            customModel: undefined,
+            renderSource: renderSource === 'custom' ? 'procedural' : (renderSource ?? 'procedural'),
+            updatedAt: nowIso,
+          };
+        }
+        return {
+          ...vehicle,
+          customModel: {
+            ...meta,
+            rotationYDeg: normalizeRotationYDeg(meta.rotationYDeg),
+          },
+          renderSource: renderSource ?? 'custom',
+          updatedAt: nowIso,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  setVehicleRenderSource: (vehicleId, source) => {
+    const nowIso = new Date().toISOString();
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId) {
+          return vehicle;
+        }
+        if (source === 'custom' && !vehicle.customModel) {
+          return vehicle;
+        }
+        changed = true;
+        return {
+          ...vehicle,
+          renderSource: source,
+          updatedAt: nowIso,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  rotateVehicleCustomModel: (vehicleId, deltaDeg = 90) => {
+    const nowIso = new Date().toISOString();
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId || !vehicle.customModel) {
+          return vehicle;
+        }
+        changed = true;
+        const nextRotation = normalizeRotationYDeg(
+          vehicle.customModel.rotationYDeg + deltaDeg,
+        );
+        return {
+          ...vehicle,
+          customModel: {
+            ...vehicle.customModel,
+            rotationYDeg: nextRotation,
+          },
+          updatedAt: nowIso,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  updatePartAnchor: (vehicleId, partId, anchor) => {
+    const nowIso = new Date().toISOString();
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId) {
+          return vehicle;
+        }
+        const nextParts = vehicle.parts.map((part) => {
+          if (part.id !== partId) {
+            return part;
+          }
+          changed = true;
+          const clamped: NormalizedAnchor = [
+            clampAnchorAxis(anchor[0], -1, 1, part.anchor[0]),
+            clampAnchorAxis(anchor[1], 0, 1, part.anchor[1]),
+            clampAnchorAxis(anchor[2], -1, 1, part.anchor[2]),
+          ];
+          return {
+            ...part,
+            anchor: clamped,
+          };
+        });
+
+        if (!changed) {
+          return vehicle;
+        }
+        return {
+          ...vehicle,
+          updatedAt: nowIso,
+          parts: nextParts,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  resetPartAnchors: (vehicleId) => {
+    const nowIso = new Date().toISOString();
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId) {
+          return vehicle;
+        }
+        changed = true;
+        const nextParts = vehicle.parts.map((part) => {
+          const defaultAnchor = DEFAULT_ANCHOR_BY_PART_ID.get(part.id);
+          if (!defaultAnchor) {
+            return part;
+          }
+          return {
+            ...part,
+            anchor: [defaultAnchor[0], defaultAnchor[1], defaultAnchor[2]] as NormalizedAnchor,
+          };
+        });
+        return {
+          ...vehicle,
+          updatedAt: nowIso,
+          parts: nextParts,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
   },
 
   removeVehicle: (id) => {

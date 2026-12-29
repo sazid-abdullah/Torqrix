@@ -21,8 +21,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { ModelSourceModal } from './components/ModelSourceModal';
 import { PartInspector } from './components/PartInspector';
 import { DEFAULT_PAINT_COLOR, evaluatePartHealth } from './lib/carResolver';
+import { deleteVehicleModel, type SketchfabCarResult } from './lib/modelStore';
 import { deleteReceiptsForVehicle } from './lib/receiptStore';
 import { SceneViewport } from './scene/SceneViewport';
 import { useGarageStore } from './store/useGarageStore';
@@ -30,6 +32,7 @@ import type {
   CurrencyCode,
   PartHealthEvaluation,
   PartZone,
+  VehicleCustomModelMeta,
   VehiclePart,
   ViewMode,
 } from './types/vehicle';
@@ -120,11 +123,17 @@ export function App() {
   const updateOdometer = useGarageStore((s) => s.updateOdometer);
   const setViewMode = useGarageStore((s) => s.setViewMode);
   const selectPart = useGarageStore((s) => s.selectPart);
+  const setVehicleCustomModel = useGarageStore((s) => s.setVehicleCustomModel);
+  const setVehicleRenderSource = useGarageStore((s) => s.setVehicleRenderSource);
+  const rotateVehicleCustomModel = useGarageStore((s) => s.rotateVehicleCustomModel);
+  const updatePartAnchor = useGarageStore((s) => s.updatePartAnchor);
+  const resetPartAnchors = useGarageStore((s) => s.resetPartAnchors);
   const removeVehicle = useGarageStore((s) => s.removeVehicle);
 
   const maxVehicleYear = new Date().getFullYear() + 1;
 
   const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [modelModalOpen, setModelModalOpen] = useState(false);
   const [year, setYear] = useState('2021');
   const [make, setMake] = useState('');
   const [model, setModel] = useState('');
@@ -256,7 +265,30 @@ export function App() {
   function handleConfirmRemoveVehicle(vehicleId: string) {
     removeVehicle(vehicleId);
     void deleteReceiptsForVehicle(vehicleId);
+    void deleteVehicleModel(vehicleId);
     setConfirmRemoveVehicleId(null);
+  }
+
+  function handleGlbUploaded(meta: VehicleCustomModelMeta) {
+    if (!activeVehicle) return;
+    setVehicleCustomModel(activeVehicle.id, meta, 'custom');
+  }
+
+  function handleSelectSketchfabEmbed(result: SketchfabCarResult) {
+    if (!activeVehicle) return;
+    setVehicleCustomModel(
+      activeVehicle.id,
+      {
+        source: 'sketchfab-embed',
+        name: result.name,
+        rotationYDeg: 0,
+        sketchfabUid: result.uid,
+        sketchfabAuthor: result.author,
+        sketchfabUrl: result.viewerUrl,
+        addedAt: new Date().toISOString(),
+      },
+      'custom',
+    );
   }
 
   function handleStartOdometerEdit() {
@@ -629,19 +661,44 @@ export function App() {
                 <Box size={16} aria-hidden="true" />
                 3D Digital Twin Viewport
               </h2>
-              <div className="view-mode-group" role="tablist" aria-label="3D view mode">
-                {VIEW_MODES.map((mode) => (
+              <div className="viewport-toolbar-controls">
+                {activeVehicle && (
                   <button
-                    key={mode.id}
                     type="button"
-                    role="tab"
-                    aria-selected={viewMode === mode.id}
-                    className={`view-mode-btn ${viewMode === mode.id ? 'is-active' : ''}`}
-                    onClick={() => setViewMode(mode.id)}
+                    className={`model-trigger-btn ${
+                      activeVehicle.renderSource === 'custom' && activeVehicle.customModel
+                        ? 'is-custom-active'
+                        : ''
+                    }`}
+                    onClick={() => setModelModalOpen(true)}
                   >
-                    {mode.label}
+                    <Box size={14} aria-hidden="true" />
+                    <span>3D Model</span>
+                    {activeVehicle.renderSource === 'custom' &&
+                      activeVehicle.customModel && (
+                        <span className="model-trigger-tag">
+                          {activeVehicle.customModel.source === 'glb'
+                            ? 'GLB'
+                            : 'Preview'}
+                        </span>
+                      )}
                   </button>
-                ))}
+                )}
+
+                <div className="view-mode-group" role="tablist" aria-label="3D view mode">
+                  {VIEW_MODES.map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={viewMode === mode.id}
+                      className={`view-mode-btn ${viewMode === mode.id ? 'is-active' : ''}`}
+                      onClick={() => setViewMode(mode.id)}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -652,6 +709,16 @@ export function App() {
                 selectedPartId={selectedPartId}
                 theme={theme}
                 onSelectPart={selectPart}
+                onRotateCustomModel={() =>
+                  rotateVehicleCustomModel(activeVehicle.id, 90)
+                }
+                onMovePartAnchor={(partId, anchor) =>
+                  updatePartAnchor(activeVehicle.id, partId, anchor)
+                }
+                onSwitchToProcedural={() =>
+                  setVehicleRenderSource(activeVehicle.id, 'procedural')
+                }
+                onOpenModelModal={() => setModelModalOpen(true)}
               />
             ) : (
               <div className="viewport-stage">
@@ -803,6 +870,28 @@ export function App() {
           />
         )}
       </main>
+
+      {modelModalOpen && activeVehicle && (
+        <ModelSourceModal
+          vehicle={activeVehicle}
+          onClose={() => setModelModalOpen(false)}
+          onUseProcedural={() =>
+            setVehicleRenderSource(activeVehicle.id, 'procedural')
+          }
+          onUseCustomModel={() =>
+            setVehicleRenderSource(activeVehicle.id, 'custom')
+          }
+          onGlbUploaded={handleGlbUploaded}
+          onSelectSketchfabEmbed={handleSelectSketchfabEmbed}
+          onRotateCustomModel={() =>
+            rotateVehicleCustomModel(activeVehicle.id, 90)
+          }
+          onResetPinPositions={() => resetPartAnchors(activeVehicle.id)}
+          onRemoveCustomModel={() =>
+            setVehicleCustomModel(activeVehicle.id, null, 'procedural')
+          }
+        />
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { DEFAULT_PART_TEMPLATES } from '../data/defaultParts';
 import { createVehicleFromInput, generateSafeId } from '../lib/carResolver';
 import {
   loadGarageState,
+  parsePersistedGarageState,
   saveGarageState,
   type PersistedGarageState,
 } from '../lib/storage';
@@ -51,6 +52,7 @@ export interface GarageState {
     anchor: NormalizedAnchor,
   ) => void;
   resetPartAnchors: (vehicleId: string) => void;
+  replaceGarageState: (next: PersistedGarageState) => void;
   removeVehicle: (id: string) => void;
 }
 
@@ -589,6 +591,21 @@ export const useGarageStore = create<GarageState>((set, get) => ({
       }
       const next = { vehicles: nextVehicles };
       enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  replaceGarageState: (nextState) => {
+    const sanitized = parsePersistedGarageState(nextState);
+    set(() => {
+      const next = {
+        vehicles: sanitized.vehicles,
+        activeVehicleId: sanitized.activeVehicleId,
+        viewMode: sanitized.viewMode,
+        selectedPartId: sanitized.selectedPartId,
+        hydrated: true,
+      };
+      enqueuePersist(next);
       return next;
     });
   },

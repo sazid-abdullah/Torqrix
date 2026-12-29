@@ -1,0 +1,17 @@
+{
+  "name": "Torqrix",
+  "short_name": "Torqrix",
+  "description": "Interactive 3D Car Digital Twin for maintenance, parts tracking, and workshop records.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0B0F1A",
+  "theme_color": "#0B0F1A",
+  "icons": [
+    {
+      "src": "./logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

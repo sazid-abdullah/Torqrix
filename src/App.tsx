@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useState,
@@ -6,9 +8,13 @@ import {
   type FormEvent,
 } from 'react';
 import {
+  AlertTriangle,
   Box,
   Car,
   Check,
+  CheckCircle2,
+  Clock,
+  FileText,
   Gauge,
   Layers,
   ListFilter,
@@ -16,17 +22,20 @@ import {
   Pencil,
   Plus,
   Search,
+  Shield,
   Sun,
   Trash2,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
+import { BackupReportModal } from './components/BackupReportModal';
 import { ModelSourceModal } from './components/ModelSourceModal';
 import { PartInspector } from './components/PartInspector';
+import { summarizeVehicleHealth } from './lib/backup';
 import { DEFAULT_PAINT_COLOR, evaluatePartHealth } from './lib/carResolver';
 import { deleteVehicleModel, type SketchfabCarResult } from './lib/modelStore';
-import { deleteReceiptsForVehicle } from './lib/receiptStore';
-import { SceneViewport } from './scene/SceneViewport';
+import { deleteReceiptsForVehicle, formatCurrency } from './lib/receiptStore';
 import { useGarageStore } from './store/useGarageStore';
 import type {
   CurrencyCode,
@@ -36,6 +45,10 @@ import type {
   VehiclePart,
   ViewMode,
 } from './types/vehicle';
+
+const SceneViewport = lazy(() =>
+  import('./scene/SceneViewport').then((m) => ({ default: m.SceneViewport })),
+);
 
 type ThemeMode = 'dark' | 'light';
 type ZoneFilter = 'all' | PartZone;
@@ -134,6 +147,7 @@ export function App() {
 
   const [theme, setTheme] = useState<ThemeMode>('dark');
   const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [toolsModalMode, setToolsModalMode] = useState<'backup' | 'report' | null>(null);
   const [year, setYear] = useState('2021');
   const [make, setMake] = useState('');
   const [model, setModel] = useState('');
@@ -186,6 +200,25 @@ export function App() {
       health: evaluatePartHealth(part, activeVehicle.odometerKm),
     }));
   }, [activeVehicle]);
+
+  const healthSummary = useMemo(
+    () => (activeVehicle ? summarizeVehicleHealth(activeVehicle) : null),
+    [activeVehicle],
+  );
+
+  const formattedTotalSpend = useMemo(() => {
+    if (!activeVehicle || !healthSummary) return '—';
+    const { BDT, USD } = healthSummary.spendByCurrency;
+    if (BDT === 0 && USD === 0) {
+      return formatCurrency(0, activeVehicle.currency);
+    }
+    return [
+      BDT > 0 ? formatCurrency(BDT, 'BDT') : null,
+      USD > 0 ? formatCurrency(USD, 'USD') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }, [activeVehicle, healthSummary]);
 
   const partZoneCounts = useMemo(() => {
     if (!activeVehicle) {
@@ -333,7 +366,7 @@ export function App() {
       <header className="brand-bar">
         <div className="brand-identity">
           <span className="brand-mark" aria-hidden="true">
-            <Car size={20} />
+            <img src="./logo.svg" alt="" className="brand-logo-img" />
           </span>
           <div className="brand-title-group">
             <h1 className="brand-name">Torqrix</h1>
@@ -346,6 +379,23 @@ export function App() {
             <Layers size={14} aria-hidden="true" />
             {hydrated ? `${vehicles.length} in garage` : 'Loading garage...'}
           </span>
+          <button
+            type="button"
+            className="brand-tool-btn"
+            onClick={() => setToolsModalMode('backup')}
+          >
+            <Shield size={14} aria-hidden="true" />
+            <span>Backup</span>
+          </button>
+          <button
+            type="button"
+            className="brand-tool-btn"
+            onClick={() => setToolsModalMode('report')}
+            disabled={!activeVehicle}
+          >
+            <FileText size={14} aria-hidden="true" />
+            <span>Report</span>
+          </button>
           <button
             type="button"
             className="theme-toggle"
@@ -629,6 +679,58 @@ export function App() {
                   </div>
                 </div>
 
+                {healthSummary && (
+                  <div
+                    className="health-summary-strip"
+                    role="region"
+                    aria-label="Vehicle maintenance summary"
+                  >
+                    <button
+                      type="button"
+                      className={`health-summary-chip ${
+                        healthSummary.overdueCount > 0
+                          ? 'health-summary-chip--danger'
+                          : ''
+                      } ${statusFilter === 'attention' ? 'is-active' : ''}`}
+                      onClick={() => setStatusFilter('attention')}
+                    >
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <strong>{healthSummary.overdueCount}</strong> Overdue
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`health-summary-chip ${
+                        healthSummary.dueSoonCount > 0
+                          ? 'health-summary-chip--warn'
+                          : ''
+                      } ${statusFilter === 'due_soon' ? 'is-active' : ''}`}
+                      onClick={() => setStatusFilter('due_soon')}
+                    >
+                      <Clock size={13} aria-hidden="true" />
+                      <strong>{healthSummary.dueSoonCount}</strong> Due Soon
+                    </button>
+
+                    <button
+                      type="button"
+                      className={`health-summary-chip ${
+                        healthSummary.replacedCount > 0
+                          ? 'health-summary-chip--ok'
+                          : ''
+                      } ${statusFilter === 'replaced' ? 'is-active' : ''}`}
+                      onClick={() => setStatusFilter('replaced')}
+                    >
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <strong>{healthSummary.replacedCount}</strong> Replaced
+                    </button>
+
+                    <span className="health-summary-spend">
+                      <Wallet size={13} aria-hidden="true" />
+                      Total Spend: <strong>{formattedTotalSpend}</strong>
+                    </span>
+                  </div>
+                )}
+
                 <div className="zone-counts-row">
                   <span className="zone-pill">
                     <Wrench size={13} aria-hidden="true" />
@@ -703,23 +805,39 @@ export function App() {
             </div>
 
             {activeVehicle ? (
-              <SceneViewport
-                vehicle={activeVehicle}
-                viewMode={viewMode}
-                selectedPartId={selectedPartId}
-                theme={theme}
-                onSelectPart={selectPart}
-                onRotateCustomModel={() =>
-                  rotateVehicleCustomModel(activeVehicle.id, 90)
+              <Suspense
+                fallback={
+                  <div className="scene-viewport-wrap scene-loading-state" role="status">
+                    <span className="viewport-icon-badge" aria-hidden="true">
+                      <Box size={24} />
+                    </span>
+                    <strong className="viewport-heading">
+                      Loading 3D Digital Twin...
+                    </strong>
+                    <span className="viewport-copy">
+                      Initializing WebGL stage and interactive vehicle geometry.
+                    </span>
+                  </div>
                 }
-                onMovePartAnchor={(partId, anchor) =>
-                  updatePartAnchor(activeVehicle.id, partId, anchor)
-                }
-                onSwitchToProcedural={() =>
-                  setVehicleRenderSource(activeVehicle.id, 'procedural')
-                }
-                onOpenModelModal={() => setModelModalOpen(true)}
-              />
+              >
+                <SceneViewport
+                  vehicle={activeVehicle}
+                  viewMode={viewMode}
+                  selectedPartId={selectedPartId}
+                  theme={theme}
+                  onSelectPart={selectPart}
+                  onRotateCustomModel={() =>
+                    rotateVehicleCustomModel(activeVehicle.id, 90)
+                  }
+                  onMovePartAnchor={(partId, anchor) =>
+                    updatePartAnchor(activeVehicle.id, partId, anchor)
+                  }
+                  onSwitchToProcedural={() =>
+                    setVehicleRenderSource(activeVehicle.id, 'procedural')
+                  }
+                  onOpenModelModal={() => setModelModalOpen(true)}
+                />
+              </Suspense>
             ) : (
               <div className="viewport-stage">
                 <span className="viewport-icon-badge" aria-hidden="true">
@@ -890,6 +1008,14 @@ export function App() {
           onRemoveCustomModel={() =>
             setVehicleCustomModel(activeVehicle.id, null, 'procedural')
           }
+        />
+      )}
+
+      {toolsModalMode && (
+        <BackupReportModal
+          mode={toolsModalMode}
+          activeVehicle={activeVehicle}
+          onClose={() => setToolsModalMode(null)}
         />
       )}
     </div>

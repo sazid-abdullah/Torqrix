@@ -2525,7 +2525,483 @@ textarea {
   .model-trigger-btn,
   .scene-hud-btn,
   .sketchfab-action-btn,
-  .sketchfab-bar-btn {
+  .sketchfab-bar-btn,
+  .brand-tool-btn,
+  .health-summary-chip {
     min-height: 44px;
+  }
+}
+
+/* Brand Logo, Header Tools & Health Summary Strip */
+.brand-logo-img {
+  width: 1.75rem;
+  height: 1.75rem;
+  display: block;
+  object-fit: contain;
+}
+
+.brand-actions {
+  flex-wrap: wrap;
+}
+
+.brand-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.44rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.brand-tool-btn:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.brand-tool-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.health-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.health-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  padding: 0.36rem 0.7rem;
+  border-radius: 0.52rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.77rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.health-summary-chip:hover {
+  border-color: var(--accent-primary);
+}
+
+.health-summary-chip--danger {
+  border-color: var(--status-danger);
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger);
+}
+
+.health-summary-chip--warn {
+  border-color: var(--status-warn);
+  background-color: var(--status-warn-bg);
+  color: var(--status-warn);
+}
+
+.health-summary-chip--ok {
+  border-color: var(--status-ok);
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok);
+}
+
+.health-summary-chip.is-active {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.health-summary-spend {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.36rem 0.72rem;
+  border-radius: 0.52rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.health-summary-spend strong {
+  color: var(--text-primary);
+}
+
+/* Lazy 3D Viewport Loading Fallback */
+.scene-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem 1.5rem;
+  gap: 0.75rem;
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+/* Backup & Printable Service Report Modal */
+.backup-modal {
+  width: min(760px, 100%);
+  max-height: 90vh;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.9rem;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.backup-modal--report {
+  width: min(960px, 100%);
+}
+
+.backup-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.backup-scope-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.72rem 0.88rem;
+  border-radius: 0.62rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.backup-scope-note svg {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.backup-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.backup-stage-card {
+  padding: 0.82rem 0.92rem;
+  border-radius: 0.64rem;
+  border: 1px solid var(--accent-primary);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.backup-stage-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.83rem;
+  color: var(--text-primary);
+}
+
+/* Printable Vehicle Service Dossier Sheet */
+.report-sheet {
+  background-color: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.report-sheet-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--border-strong);
+}
+
+.report-kicker {
+  display: block;
+  font-size: 0.71rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent-primary);
+  margin-bottom: 0.25rem;
+}
+
+.report-vehicle-title {
+  margin: 0;
+  font-size: 1.28rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.report-vehicle-sub {
+  margin: 0.3rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.report-meta-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.2rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.report-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.55rem;
+}
+
+.report-kpi-tile {
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.report-kpi-label {
+  font-size: 0.69rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.report-kpi-value {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.report-section-heading {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary);
+}
+
+.report-empty-note {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.report-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.report-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.report-table th,
+.report-table td {
+  padding: 0.52rem 0.62rem;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+
+.report-table th {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background-color: var(--bg-surface);
+}
+
+.report-cell-sub {
+  margin-top: 0.18rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.report-action-cell {
+  text-transform: capitalize;
+  font-weight: 600;
+}
+
+/* Mobile <= 640px HUD Stacking Fix (Zero Overlap with Top-Left Toolbar) */
+@media (max-width: 640px) {
+  .scene-hud-top-left {
+    right: 0.6rem;
+    top: 0.6rem;
+    left: 0.6rem;
+  }
+
+  .scene-hud-top-right {
+    top: auto;
+    bottom: 4.75rem;
+    left: 0.6rem;
+    right: 0.6rem;
+    max-width: none;
+    align-items: stretch;
+  }
+
+  .scene-hud-bottom-right {
+    bottom: 0.6rem;
+    left: 0.6rem;
+    right: 0.6rem;
+    max-width: none;
+  }
+
+  .health-summary-spend {
+    margin-left: 0;
+  }
+
+  .report-meta-right {
+    align-items: flex-start;
+  }
+}
+
+/* Clean Print / PDF Service History Dossier */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root,
+  .torqrix-app {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    min-height: auto !important;
+  }
+
+  .brand-bar,
+  .garage-sidebar,
+  .stage-column,
+  .inspector-drawer,
+  .inspector-scrim,
+  .no-print {
+    display: none !important;
+  }
+
+  .backup-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+
+  .backup-modal,
+  .backup-modal--report {
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  .model-modal-body {
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .report-sheet {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+
+  .report-sheet-header {
+    border-bottom: 1.5px solid #94a3b8 !important;
+  }
+
+  .report-kicker {
+    color: #0284c7 !important;
+  }
+
+  .report-vehicle-title,
+  .report-kpi-value,
+  .report-table td,
+  .report-table strong {
+    color: #0f172a !important;
+  }
+
+  .report-vehicle-sub,
+  .report-meta-right,
+  .report-kpi-label,
+  .report-section-heading,
+  .report-cell-sub,
+  .report-empty-note,
+  .report-table th {
+    color: #334155 !important;
+  }
+
+  .report-kpi-tile {
+    background-color: #f8fafc !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+  }
+
+  .report-table thead {
+    display: table-header-group;
+  }
+
+  .report-table th {
+    background-color: #f1f5f9 !important;
+    border-bottom: 1px solid #94a3b8 !important;
+  }
+
+  .report-table td {
+    border-bottom: 1px solid #cbd5e1 !important;
+  }
+
+  .report-table tr {
+    break-inside: avoid;
   }
 }

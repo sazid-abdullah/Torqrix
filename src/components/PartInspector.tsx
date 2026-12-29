@@ -202,6 +202,8 @@ export function PartInspector({
   const [confirmDeleteReceiptId, setConfirmDeleteReceiptId] = useState<string | null>(null);
   const [previewReceipt, setPreviewReceipt] = useState<ReceiptPhotoRecord | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeTargetRef = useRef({ vehicleId: vehicle.id, partId: part.id });
+  activeTargetRef.current = { vehicleId: vehicle.id, partId: part.id };
 
   // Reset notices and service log form only when switching vehicle or part
   useEffect(() => {
@@ -297,6 +299,7 @@ export function PartInspector({
   useEffect(() => {
     let cancelled = false;
     setReceiptsLoading(true);
+    setReceiptUploading(false);
     setReceiptError(null);
     setConfirmDeleteReceiptId(null);
     setPreviewReceipt(null);
@@ -560,27 +563,39 @@ export function PartInspector({
     const file = event.target.files?.[0];
     if (!file) return;
 
+    const targetVehicleId = vehicle.id;
+    const targetPartId = part.id;
+    const isStillActiveTarget = () =>
+      activeTargetRef.current.vehicleId === targetVehicleId &&
+      activeTargetRef.current.partId === targetPartId;
+
     setReceiptError(null);
     setReceiptUploading(true);
     try {
       const compressed = await compressImageFileToDataUrl(file);
       const saved = await saveReceiptPhoto({
-        vehicleId: vehicle.id,
-        partId: part.id,
+        vehicleId: targetVehicleId,
+        partId: targetPartId,
         fileName: compressed.fileName,
         mimeType: compressed.mimeType,
         sizeBytes: compressed.sizeBytes,
         dataUrl: compressed.dataUrl,
       });
-      setReceipts((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      if (isStillActiveTarget()) {
+        setReceipts((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+      }
     } catch (error) {
-      setReceiptError(
-        error instanceof Error
-          ? error.message
-          : 'Unable to save receipt photo offline.',
-      );
+      if (isStillActiveTarget()) {
+        setReceiptError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to save receipt photo offline.',
+        );
+      }
     } finally {
-      setReceiptUploading(false);
+      if (isStillActiveTarget()) {
+        setReceiptUploading(false);
+      }
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }

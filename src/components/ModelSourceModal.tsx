@@ -241,7 +241,7 @@ export function ModelSourceModal({
             </h2>
             <p className="model-modal-subtitle">
               Switch between Torqrix&apos;s instant built-in 38-mesh Procedural Twin,
-              an offline-cached `.GLB` file, or real car models from Sketchfab.
+              an offline-cached .GLB file, or real car models from Sketchfab.
             </p>
           </div>
           <button
@@ -330,7 +330,7 @@ export function ModelSourceModal({
                     : 'Drag & drop a binary .GLB car model here'}
                 </strong>
                 <span>
-                  glTF 2.0 `.glb` up to 25 MB · auto-scaled to{' '}
+                  glTF 2.0 .glb up to 25 MB · auto-scaled to{' '}
                   {vehicle.dimensions.lengthM.toFixed(2)} m · stored offline in
                   IndexedDB
                 </span>

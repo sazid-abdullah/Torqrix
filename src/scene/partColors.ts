@@ -10,6 +10,8 @@ import type {
 
 export type Vec3Tuple = [number, number, number];
 
+export type CameraAngleId = 'front34' | 'rear34' | 'side' | 'top';
+
 export interface PartVisualState {
   effectiveStatus: PartStatus;
   isOverdue: boolean;
@@ -335,12 +337,13 @@ export function getPartVisualState(
 
 /**
  * Computes camera position and look-at target for exterior, interior, and xray modes,
- * with optional smooth focus zoom on a selected part's normalized anchor.
+ * supporting studio camera angle presets and optional smooth focus zoom on a selected part.
  */
 export function getCameraPreset(
   viewMode: ViewMode,
   dimensions: VehicleDimensions,
   focusedPart?: Pick<VehiclePart, 'anchor' | 'zone'> | null,
+  angle: CameraAngleId = 'front34',
 ): CameraPreset {
   const span = Math.max(dimensions.lengthM, dimensions.widthM * 2.1, 3.6);
 
@@ -373,6 +376,55 @@ export function getCameraPreset(
         az + (rawDirZ / norm) * dist,
       ],
       target: [ax, targetY, az],
+    };
+  }
+
+  if (angle === 'rear34') {
+    const heightY =
+      viewMode === 'interior'
+        ? dimensions.heightM * 1.48 + 0.5
+        : viewMode === 'xray'
+          ? dimensions.heightM * 0.82 + 0.36
+          : dimensions.heightM * 1.05 + 0.55;
+    const targetY =
+      viewMode === 'xray'
+        ? dimensions.heightM * 0.34
+        : viewMode === 'interior'
+          ? dimensions.heightM * 0.46
+          : dimensions.heightM * 0.44;
+    return {
+      position: [-span * 0.78, heightY, -span * 0.9],
+      target: [0, targetY, -0.06],
+    };
+  }
+
+  if (angle === 'side') {
+    const heightY =
+      viewMode === 'interior'
+        ? dimensions.heightM * 1.12 + 0.42
+        : viewMode === 'xray'
+          ? dimensions.heightM * 0.56 + 0.24
+          : dimensions.heightM * 0.62 + 0.28;
+    const targetY =
+      viewMode === 'xray'
+        ? dimensions.heightM * 0.34
+        : viewMode === 'interior'
+          ? dimensions.heightM * 0.46
+          : dimensions.heightM * 0.44;
+    return {
+      position: [span * 1.18, heightY, 0],
+      target: [0, targetY, 0],
+    };
+  }
+
+  if (angle === 'top') {
+    const heightY =
+      viewMode === 'interior'
+        ? span * 1.12 + dimensions.heightM * 0.5
+        : span * 1.28 + dimensions.heightM * 0.5;
+    return {
+      position: [0, heightY, span * 0.16],
+      target: [0, dimensions.heightM * 0.35, 0],
     };
   }
 

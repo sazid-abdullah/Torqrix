@@ -26,6 +26,10 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  QUICK_SERVICE_PRESETS,
+  type QuickServicePreset,
+} from '../data/demoGarage';
 import { evaluatePartHealth } from '../lib/carResolver';
 import {
   compressImageFileToDataUrl,
@@ -396,6 +400,31 @@ export function PartInspector({
       })
       .map((entry) => entry.record);
   }, [part.serviceHistory]);
+
+  const orderedQuickPresets = useMemo(() => {
+    const recommended: QuickServicePreset[] = [];
+    const others: QuickServicePreset[] = [];
+    for (const preset of QUICK_SERVICE_PRESETS) {
+      if (preset.recommendedPartIds?.includes(part.id)) {
+        recommended.push(preset);
+      } else {
+        others.push(preset);
+      }
+    }
+    return [...recommended, ...others];
+  }, [part.id]);
+
+  function handleApplyQuickPreset(preset: QuickServicePreset) {
+    setServiceAction(preset.action);
+    setServiceNotes(preset.notes);
+    setServiceCost(
+      String(
+        serviceCurrency === 'USD' ? preset.defaultCostUsd : preset.defaultCostBdt,
+      ),
+    );
+    setServiceError(null);
+    setServiceNotice(null);
+  }
 
   function handleStatusSelect(status: PartStatus) {
     updatePart(vehicle.id, part.id, { status });
@@ -1091,6 +1120,35 @@ export function PartInspector({
               <ClipboardList size={14} aria-hidden="true" />
               Log Service / Replacement
             </h3>
+
+            <div
+              className="quick-preset-row"
+              role="group"
+              aria-label="Quick service templates"
+            >
+              {orderedQuickPresets.map((preset) => {
+                const isRecommended = Boolean(
+                  preset.recommendedPartIds?.includes(part.id),
+                );
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`quick-preset-chip ${
+                      isRecommended ? 'is-recommended' : ''
+                    }`}
+                    onClick={() => handleApplyQuickPreset(preset)}
+                    title={
+                      isRecommended
+                        ? `Recommended for ${part.name} — pre-fills form`
+                        : 'Pre-fill service form with template'
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
 
             <form className="inspector-form" onSubmit={handleLogService}>
               <div className="form-grid-2">

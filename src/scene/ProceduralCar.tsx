@@ -298,21 +298,32 @@ export function ProceduralCar({
   const rwCenterZ = (roofRearZ + cabinRearZ) / 2;
   const rwCenterY = (beltY + roofY) / 2;
 
-  // Door bounds along Z
+  // Door bounds along Z (crew-cab pickups split strictly within the cab ahead of cabinRearZ)
   const frontDoorFrontZ = windshieldBaseZ + 0.02;
+  const crewCabRearLimitZ = cabinRearZ + 0.02;
+  const doorSeamGap = 0.03;
+  const crewCabUsableSpan = Math.max(
+    0.04,
+    frontDoorFrontZ - crewCabRearLimitZ - doorSeamGap,
+  );
+
   const frontDoorRearZ = props.isTwoDoor
     ? Math.max(cabinRearZ + 0.25, -halfL * 0.26)
     : props.hasOpenBed
-      ? cabinRearZ + 0.04
+      ? frontDoorFrontZ - crewCabUsableSpan * 0.54
       : Math.max(-0.08 * halfL, (windshieldBaseZ + cabinRearZ) * 0.42);
-  const frontDoorLen = Math.max(0.52, frontDoorFrontZ - frontDoorRearZ);
+  const frontDoorLen = props.hasOpenBed
+    ? frontDoorFrontZ - frontDoorRearZ
+    : Math.max(0.52, frontDoorFrontZ - frontDoorRearZ);
   const frontDoorCenterZ = (frontDoorFrontZ + frontDoorRearZ) / 2;
 
-  const rearDoorFrontZ = frontDoorRearZ - 0.03;
+  const rearDoorFrontZ = frontDoorRearZ - doorSeamGap;
   const rearDoorRearZ = props.hasOpenBed
-    ? -halfL * 0.86
+    ? crewCabRearLimitZ
     : Math.max(-halfL * 0.78, cabinRearZ - 0.06);
-  const rearDoorLen = Math.max(0.45, rearDoorFrontZ - rearDoorRearZ);
+  const rearDoorLen = props.hasOpenBed
+    ? rearDoorFrontZ - rearDoorRearZ
+    : Math.max(0.45, rearDoorFrontZ - rearDoorRearZ);
   const rearDoorCenterZ = (rearDoorFrontZ + rearDoorRearZ) / 2;
 
   // Trunk / pickup bed Z bounds
@@ -325,10 +336,10 @@ export function ProceduralCar({
   const cabinFloorY = gc + 0.08;
   const dashZ = windshieldBaseZ - 0.08;
   const dashY = beltY - 0.08;
-  const frontSeatZ = frontDoorCenterZ - 0.08;
-  const rearSeatZ = props.hasOpenBed
-    ? frontSeatZ - 0.48
-    : Math.max(cabinRearZ + 0.28, rearDoorCenterZ - 0.04);
+  const frontSeatZ = props.hasOpenBed
+    ? frontDoorCenterZ - 0.22
+    : frontDoorCenterZ - 0.08;
+  const rearSeatZ = Math.max(cabinRearZ + 0.28, rearDoorCenterZ - 0.04);
 
   function getPartAndVisual(meshKey: string): {
     part?: VehiclePart;
@@ -899,11 +910,17 @@ export function ProceduralCar({
                 position={[
                   side * (cabinW / 2 - 0.01),
                   beltY + greenhouseH * 0.45,
-                  frontDoorCenterZ - 0.06,
+                  frontDoorCenterZ - (props.hasOpenBed ? 0.1 : 0.06),
                 ]}
                 rotation={[0, 0, side * 0.12]}
               >
-                <boxGeometry args={[0.026, greenhouseH * 0.84, frontDoorLen * 0.82]} />
+                <boxGeometry
+                  args={[
+                    0.026,
+                    greenhouseH * 0.84,
+                    frontDoorLen * (props.hasOpenBed ? 0.74 : 0.82),
+                  ]}
+                />
                 <meshStandardMaterial
                   color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.glassTint}
                   metalness={0.3}
@@ -946,8 +963,8 @@ export function ProceduralCar({
               <meshStandardMaterial {...bodyMat(meshKey)} />
               {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
             </mesh>
-            {/* Rear door handle (omitted on 2-door coupe and pickup bed flank) */}
-            {!isXray && !isInterior && !props.isTwoDoor && !props.hasOpenBed && (
+            {/* Rear door handle (omitted on 2-door coupe; included on crew-cab pickup) */}
+            {!isXray && !isInterior && !props.isTwoDoor && (
               <mesh
                 position={[
                   side * (halfBodyW + 0.022),
@@ -963,8 +980,8 @@ export function ProceduralCar({
                 />
               </mesh>
             )}
-            {/* Rear side window glass (omitted on pickup open bed & interior cutaway) */}
-            {!isInterior && !props.hasOpenBed && (
+            {/* Rear side window glass (included within crew-cab greenhouse; hidden in interior cutaway) */}
+            {!isInterior && (
               <mesh
                 position={[
                   side * (cabinW / 2 - 0.01),

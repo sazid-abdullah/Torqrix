@@ -227,6 +227,203 @@ describe('receipt CRUD with in-memory fallback', () => {
       }
     }
   });
+
+  it('merges and deduplicates memory fallback receipts with IndexedDB reads when IDB put fails with a non-quota error', async () => {
+    const idbOnlyRecord = {
+      id: 'rcp-idb-only',
+      vehicleId: 'veh-merge',
+      partId: 'mech-engine-block',
+      fileName: 'idb-oil-receipt.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 2048,
+      createdAt: '2026-04-10T10:00:00.000Z',
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+    };
+
+    const idbDuplicateRecord = {
+      id: 'rcp-shared-dup',
+      vehicleId: 'veh-merge',
+      partId: 'mech-engine-block',
+      fileName: 'dup-idb-copy.png',
+      mimeType: 'image/png',
+      sizeBytes: 1024,
+      createdAt: '2026-02-01T08:00:00.000Z',
+      dataUrl: SAMPLE_PNG_DATA_URL,
+    };
+
+    const idbOtherPartRecord = {
+      id: 'rcp-idb-other-part',
+      vehicleId: 'veh-merge',
+      partId: 'ext-hood',
+      fileName: 'other-part.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024,
+      createdAt: '2026-06-05T08:00:00.000Z',
+      dataUrl: SAMPLE_JPEG_DATA_URL,
+    };
+
+    const idbOtherVehicleRecord = {
+      id: 'rcp-idb-other-veh',
+      vehicleId: 'veh-other',
+      partId: 'mech-engine-block',
+      fileName: 'other-vehicle.webp',
+      mimeType: 'image/webp',
+      sizeBytes: 1024,
+      createdAt: '2026-06-06T08:00:00.000Z',
+      dataUrl: SAMPLE_WEBP_DATA_URL,
+    };
+
+    const idbSeedRecords = [
+      idbOnlyRecord,
+      idbDuplicateRecord,
+      idbOtherPartRecord,
+      idbOtherVehicleRecord,
+    ];
+
+    const fakeIndexedDb = {
+      open: () => {
+        const fakeDb = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: () => {
+            const tx: {
+              error: Error | null;
+              oncomplete: (() => void) | null;
+              onerror: (() => void) | null;
+              onabort: (() => void) | null;
+              objectStore: () => {
+                indexNames: { contains: () => boolean };
+                put: () => void;
+                getAll: () => {
+                  result: typeof idbSeedRecords;
+                  onsuccess: (() => void) | null;
+                  onerror: (() => void) | null;
+                };
+              };
+            } = {
+              error: null,
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                indexNames: { contains: () => false },
+                put: () => {
+                  tx.error = new Error('IDB write temporarily blocked');
+                  queueMicrotask(() => {
+                    tx.onerror?.();
+                  });
+                },
+                getAll: () => {
+                  const req: {
+                    result: typeof idbSeedRecords;
+                    onsuccess: (() => void) | null;
+                    onerror: (() => void) | null;
+                  } = {
+                    result: idbSeedRecords,
+                    onsuccess: null,
+                    onerror: null,
+                  };
+                  queueMicrotask(() => {
+                    req.onsuccess?.();
+                    tx.oncomplete?.();
+                  });
+                  return req;
+                },
+              }),
+            };
+            return tx;
+          },
+        };
+
+        const openReq: {
+          result: typeof fakeDb;
+          error: Error | null;
+          onupgradeneeded: (() => void) | null;
+          onsuccess: (() => void) | null;
+          onerror: (() => void) | null;
+        } = {
+          result: fakeDb,
+          error: null,
+          onupgradeneeded: null,
+          onsuccess: null,
+          onerror: null,
+        };
+        queueMicrotask(() => {
+          openReq.onsuccess?.();
+        });
+        return openReq;
+      },
+    };
+
+    const prevIndexedDb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', {
+      value: fakeIndexedDb,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      // Non-quota put error forces fallback storage into memoryReceipts
+      const memFallbackNewest = await saveReceiptPhoto({
+        id: 'rcp-mem-fallback',
+        vehicleId: 'veh-merge',
+        partId: 'mech-engine-block',
+        fileName: 'fallback-receipt.webp',
+        mimeType: 'image/webp',
+        dataUrl: SAMPLE_WEBP_DATA_URL,
+        createdAt: '2026-05-20T14:00:00.000Z',
+      });
+
+      // Duplicate id also stored in memoryReceipts to verify deduplication by id
+      const memDuplicate = await saveReceiptPhoto({
+        id: 'rcp-shared-dup',
+        vehicleId: 'veh-merge',
+        partId: 'mech-engine-block',
+        fileName: 'dup-memory-copy.png',
+        mimeType: 'image/png',
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        createdAt: '2026-02-01T08:00:00.000Z',
+      });
+
+      // Memory-fallback receipt for another part should remain isolated
+      await saveReceiptPhoto({
+        id: 'rcp-mem-other-part',
+        vehicleId: 'veh-merge',
+        partId: 'ext-hood',
+        fileName: 'hood-mem.jpg',
+        mimeType: 'image/jpeg',
+        dataUrl: SAMPLE_JPEG_DATA_URL,
+        createdAt: '2026-06-07T08:00:00.000Z',
+      });
+
+      const mergedEngine = await listReceiptPhotos('veh-merge', 'mech-engine-block');
+      expect(mergedEngine.map((r) => r.id)).toEqual([
+        memFallbackNewest.id,
+        idbOnlyRecord.id,
+        memDuplicate.id,
+      ]);
+      expect(mergedEngine.filter((r) => r.id === 'rcp-shared-dup')).toHaveLength(1);
+      expect(mergedEngine[0]?.fileName).toBe('fallback-receipt.webp');
+      expect(mergedEngine[1]?.fileName).toBe('idb-oil-receipt.jpg');
+
+      // Verify part & vehicle isolation across merged IDB + memory results
+      const mergedOtherPart = await listReceiptPhotos('veh-merge', 'ext-hood');
+      expect(mergedOtherPart.map((r) => r.id)).toEqual([
+        'rcp-mem-other-part',
+        idbOtherPartRecord.id,
+      ]);
+
+      const mergedOtherVehicle = await listReceiptPhotos('veh-other', 'mech-engine-block');
+      expect(mergedOtherVehicle.map((r) => r.id)).toEqual([idbOtherVehicleRecord.id]);
+    } finally {
+      clearMemoryReceipts();
+      if (prevIndexedDb) {
+        Object.defineProperty(globalThis, 'indexedDB', prevIndexedDb);
+      } else {
+        delete (globalThis as Record<string, unknown>).indexedDB;
+      }
+    }
+  });
 });
 
 describe('useGarageStore.logPartService + evaluatePartHealth end-to-end', () => {

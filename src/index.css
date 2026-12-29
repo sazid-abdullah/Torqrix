@@ -679,6 +679,8 @@ textarea {
 .scene-viewport-wrap > .scene-hud-top-right,
 .scene-viewport-wrap > .scene-legend,
 .scene-viewport-wrap > .scene-hud-bottom-right,
+.scene-viewport-wrap > .camera-angle-bar,
+.scene-viewport-wrap > .kbd-hint-bar,
 .scene-viewport-wrap > .sketchfab-embed-bar {
   width: auto;
   height: auto;
@@ -2868,12 +2870,424 @@ textarea {
   font-weight: 600;
 }
 
+/* v1.1 Demo Garage CTA, Paint Swatches, Maintenance Queue, Quick Presets & Camera/Shortcut HUD */
+.demo-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.35rem;
+}
+
+.demo-cta-row--sidebar {
+  justify-content: flex-start;
+  margin-top: 0;
+  margin-bottom: 0.85rem;
+}
+
+.demo-cta-row--sidebar > button {
+  width: 100%;
+}
+
+.paint-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.4rem;
+}
+
+.paint-swatch-btn {
+  width: 1.65rem;
+  height: 1.65rem;
+  padding: 0;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background-color: var(--vehicle-paint, var(--surface-slate));
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    transform 140ms ease,
+    border-color 140ms ease,
+    outline-color 140ms ease;
+}
+
+.paint-swatch-btn:hover {
+  border-color: var(--accent-primary);
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 1px;
+  transform: scale(1.06);
+}
+
+.paint-swatch-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.paint-swatch-btn.is-active {
+  border-color: var(--text-primary);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* What's Due Next Maintenance Queue Card */
+.maintenance-queue-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.875rem;
+  padding: 1.15rem;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.maintenance-queue-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.maintenance-queue-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.maintenance-queue-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.72rem 0.85rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--status-ok);
+  background-color: var(--status-ok-bg);
+  color: var(--status-ok);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.queue-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0.55rem;
+}
+
+.queue-item-btn {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.68rem 0.78rem;
+  border-radius: 0.62rem;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.queue-item-btn:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--hud-surface-hover);
+}
+
+.queue-item-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.queue-item-btn.is-selected {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+}
+
+.queue-item-btn--overdue,
+.queue-item-btn--attention,
+.queue-item-btn--overdue:hover,
+.queue-item-btn--attention:hover,
+.queue-item-btn--overdue.is-selected,
+.queue-item-btn--attention.is-selected {
+  border-left-color: var(--status-danger);
+}
+
+.queue-item-btn--repairing,
+.queue-item-btn--due_soon,
+.queue-item-btn--repairing:hover,
+.queue-item-btn--due_soon:hover,
+.queue-item-btn--repairing.is-selected,
+.queue-item-btn--due_soon.is-selected {
+  border-left-color: var(--status-warn);
+}
+
+.queue-item-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.queue-item-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.queue-item-meta {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.queue-item-reason {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-item-btn--overdue .queue-item-reason,
+.queue-item-btn--attention .queue-item-reason {
+  color: var(--status-danger);
+}
+
+.queue-item-btn--repairing .queue-item-reason,
+.queue-item-btn--due_soon .queue-item-reason {
+  color: var(--status-warn);
+}
+
+/* Quick Service Template Chips (PartInspector) */
+.quick-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.65rem;
+}
+
+.quick-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.34rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.quick-preset-chip:hover {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.quick-preset-chip:focus-visible {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.quick-preset-chip.is-recommended {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.quick-preset-chip.is-recommended:hover {
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
+/* Camera Angle Segmented HUD Bar & Desktop Shortcut Legend */
+.camera-angle-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.2rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--hud-surface);
+}
+
+.scene-viewport-wrap > .camera-angle-bar {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 11;
+}
+
+.scene-viewport-wrap:has(> .camera-angle-bar) > .scene-hud-top-left {
+  max-width: calc(100% - 17rem);
+}
+
+.scene-viewport-wrap:has(> .camera-angle-bar) > .scene-hud-top-right {
+  top: 3.45rem;
+}
+
+.camera-angle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 0.3rem 0.58rem;
+  border-radius: 0.38rem;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.camera-angle-btn:hover {
+  background-color: var(--hud-surface-hover);
+  color: var(--text-primary);
+}
+
+.camera-angle-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.camera-angle-btn.is-active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.kbd-hint-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--hud-surface);
+  color: var(--text-muted);
+  font-size: 0.69rem;
+  line-height: 1.2;
+}
+
+.scene-viewport-wrap > .kbd-hint-bar {
+  position: absolute;
+  top: 3.45rem;
+  right: 0.75rem;
+  z-index: 9;
+  pointer-events: none;
+}
+
+@media (min-width: 901px) {
+  .scene-viewport-wrap:has(> .camera-angle-bar):has(> .kbd-hint-bar) > .scene-hud-top-right {
+    top: 5.75rem;
+  }
+}
+
+.kbd-hint-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  white-space: nowrap;
+}
+
+.kbd-hint-bar kbd,
+.kbd-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  padding: 0.08rem 0.34rem;
+  border-radius: 0.28rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+@media (max-width: 900px) {
+  .kbd-hint-bar {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .paint-swatch-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .queue-item-btn,
+  .quick-preset-chip,
+  .camera-angle-btn,
+  .demo-cta-row > button {
+    min-height: 44px;
+  }
+
+  .scene-viewport-wrap:has(> .camera-angle-bar) > .scene-hud-top-right {
+    top: 4.5rem;
+  }
+}
+
 /* Mobile <= 640px HUD Stacking Fix (Zero Overlap with Top-Left Toolbar) */
 @media (max-width: 640px) {
   .scene-hud-top-left {
     right: 0.6rem;
     top: 0.6rem;
     left: 0.6rem;
+  }
+
+  .scene-viewport-wrap:has(> .camera-angle-bar) > .scene-hud-top-left {
+    max-width: none;
+  }
+
+  .scene-viewport-wrap > .camera-angle-bar {
+    top: auto;
+    bottom: 4.5rem;
+    left: 0.6rem;
+    right: 0.6rem;
+    justify-content: space-between;
+  }
+
+  .scene-viewport-wrap > .camera-angle-bar .camera-angle-btn {
+    flex: 1;
   }
 
   .scene-hud-top-right {
@@ -2883,6 +3297,11 @@ textarea {
     right: 0.6rem;
     max-width: none;
     align-items: stretch;
+  }
+
+  .scene-viewport-wrap:has(> .camera-angle-bar) > .scene-hud-top-right {
+    top: auto;
+    bottom: 8.4rem;
   }
 
   .scene-hud-bottom-right {
@@ -2917,6 +3336,7 @@ textarea {
   }
 
   .brand-bar,
+  .workspace-shell,
   .garage-sidebar,
   .stage-column,
   .inspector-drawer,

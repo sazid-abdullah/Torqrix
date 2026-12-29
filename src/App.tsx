@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Shield,
+  Sparkles,
   Sun,
   Trash2,
   Wallet,
@@ -32,8 +33,13 @@ import {
 import { BackupReportModal } from './components/BackupReportModal';
 import { ModelSourceModal } from './components/ModelSourceModal';
 import { PartInspector } from './components/PartInspector';
+import { createDemoVehicles, VEHICLE_PAINT_SWATCHES } from './data/demoGarage';
 import { summarizeVehicleHealth } from './lib/backup';
 import { DEFAULT_PAINT_COLOR, evaluatePartHealth } from './lib/carResolver';
+import {
+  buildMaintenanceQueue,
+  type MaintenanceQueueItem,
+} from './lib/maintenanceIntel';
 import { deleteVehicleModel, type SketchfabCarResult } from './lib/modelStore';
 import { deleteReceiptsForVehicle, formatCurrency } from './lib/receiptStore';
 import { useGarageStore } from './store/useGarageStore';
@@ -124,6 +130,22 @@ function getDirectorySubline(part: VehiclePart, health: PartHealthEvaluation): s
   return part.category;
 }
 
+function getQueueUrgencyBadge(urgency: MaintenanceQueueItem['urgency']): {
+  label: string;
+  tone: 'attention' | 'repairing';
+} {
+  if (urgency === 'overdue') {
+    return { label: 'Overdue', tone: 'attention' };
+  }
+  if (urgency === 'attention') {
+    return { label: 'Attention', tone: 'attention' };
+  }
+  if (urgency === 'repairing') {
+    return { label: 'Repairing', tone: 'repairing' };
+  }
+  return { label: 'Due Soon', tone: 'repairing' };
+}
+
 export function App() {
   const vehicles = useGarageStore((s) => s.vehicles);
   const activeVehicleId = useGarageStore((s) => s.activeVehicleId);
@@ -141,6 +163,7 @@ export function App() {
   const rotateVehicleCustomModel = useGarageStore((s) => s.rotateVehicleCustomModel);
   const updatePartAnchor = useGarageStore((s) => s.updatePartAnchor);
   const resetPartAnchors = useGarageStore((s) => s.resetPartAnchors);
+  const replaceGarageState = useGarageStore((s) => s.replaceGarageState);
   const removeVehicle = useGarageStore((s) => s.removeVehicle);
 
   const maxVehicleYear = new Date().getFullYear() + 1;
@@ -205,6 +228,21 @@ export function App() {
     () => (activeVehicle ? summarizeVehicleHealth(activeVehicle) : null),
     [activeVehicle],
   );
+
+  const maintenanceQueue = useMemo<MaintenanceQueueItem[]>(
+    () => (activeVehicle ? buildMaintenanceQueue(activeVehicle) : []),
+    [activeVehicle],
+  );
+
+  const demoVehicleIds = useMemo(
+    () => createDemoVehicles().map((v) => v.id),
+    [],
+  );
+
+  const allDemoVehiclesLoaded = useMemo(() => {
+    const existingIds = new Set(vehicles.map((v) => v.id));
+    return demoVehicleIds.every((id) => existingIds.has(id));
+  }, [vehicles, demoVehicleIds]);
 
   const formattedTotalSpend = useMemo(() => {
     if (!activeVehicle || !healthSummary) return '—';
@@ -309,6 +347,9 @@ export function App() {
 
   function handleSelectSketchfabEmbed(result: SketchfabCarResult) {
     if (!activeVehicle) return;
+    if (activeVehicle.customModel?.source === 'glb') {
+      void deleteVehicleModel(activeVehicle.id);
+    }
     setVehicleCustomModel(
       activeVehicle.id,
       {
@@ -322,6 +363,51 @@ export function App() {
       },
       'custom',
     );
+  }
+
+  function handleLoadDemoGarage() {
+    const demoVehicles = createDemoVehicles();
+    if (vehicles.length === 0) {
+      replaceGarageState({
+        version: 1,
+        vehicles: demoVehicles,
+        activeVehicleId: demoVehicles[0]?.id ?? null,
+        viewMode: 'exterior',
+        selectedPartId: null,
+      });
+      return;
+    }
+
+    const existingIds = new Set(vehicles.map((v) => v.id));
+    const missing = demoVehicles.filter((dv) => !existingIds.has(dv.id));
+    if (missing.length > 0) {
+      replaceGarageState({
+        version: 1,
+        vehicles: [...vehicles, ...missing],
+        activeVehicleId: missing[0].id,
+        viewMode,
+        selectedPartId: null,
+      });
+      return;
+    }
+
+    const existingDemo = vehicles.find((v) =>
+      demoVehicles.some((dv) => dv.id === v.id),
+    );
+    if (existingDemo) {
+      setActiveVehicle(existingDemo.id);
+    }
+  }
+
+  function handleQueueSelectItem(item: MaintenanceQueueItem) {
+    selectPart(item.partId);
+    if (item.zone === 'interior') {
+      setViewMode('interior');
+    } else if (item.zone === 'mechanical') {
+      setViewMode('xray');
+    } else {
+      setViewMode('exterior');
+    }
   }
 
   function handleStartOdometerEdit() {
@@ -480,6 +566,20 @@ export function App() {
             </p>
           )}
 
+          <div className="demo-cta-row demo-cta-row--sidebar">
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={handleLoadDemoGarage}
+              disabled={allDemoVehiclesLoaded}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>
+                {allDemoVehiclesLoaded ? 'Demo Cars Loaded' : 'Load Demo Cars'}
+              </span>
+            </button>
+          </div>
+
           <div className="divider" />
 
           <form className="vehicle-form" onSubmit={handleAddVehicle}>
@@ -560,6 +660,29 @@ export function App() {
                   <span className="color-code">{paintColor}</span>
                 </span>
               </label>
+            </div>
+
+            <div
+              className="paint-swatch-row"
+              role="group"
+              aria-label="Quick paint swatches"
+            >
+              {VEHICLE_PAINT_SWATCHES.map((swatch) => {
+                const isActive =
+                  paintColor.toUpperCase() === swatch.hex.toUpperCase();
+                return (
+                  <button
+                    key={swatch.id}
+                    type="button"
+                    className={`paint-swatch-btn ${isActive ? 'is-active' : ''}`}
+                    style={{ '--vehicle-paint': swatch.hex } as CSSProperties}
+                    aria-label={`${swatch.label} paint`}
+                    aria-pressed={isActive}
+                    title={swatch.label}
+                    onClick={() => setPaintColor(swatch.hex.toUpperCase())}
+                  />
+                );
+              })}
             </div>
 
             <button type="submit" className="primary-btn">
@@ -826,6 +949,8 @@ export function App() {
                   selectedPartId={selectedPartId}
                   theme={theme}
                   onSelectPart={selectPart}
+                  onToggleViewMode={setViewMode}
+                  shortcutsDisabled={modelModalOpen || toolsModalMode !== null}
                   onRotateCustomModel={() =>
                     rotateVehicleCustomModel(activeVehicle.id, 90)
                   }
@@ -851,6 +976,16 @@ export function App() {
                   body archetype, explore Exterior / Interior / X-Ray cutaways, and inspect
                   all tracked part anchors.
                 </p>
+                <div className="demo-cta-row">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={handleLoadDemoGarage}
+                  >
+                    <Sparkles size={15} aria-hidden="true" />
+                    <span>Load Demo Garage</span>
+                  </button>
+                </div>
                 <div className="axis-legend">
                   <span className="axis-chip">+Z Front [-1, 1]</span>
                   <span className="axis-chip">+Y Up [0, 1]</span>
@@ -859,6 +994,65 @@ export function App() {
               </div>
             )}
           </div>
+
+          {activeVehicle && (
+            <section
+              className="maintenance-queue-card"
+              aria-label="What's due next maintenance queue"
+            >
+              <div className="maintenance-queue-header">
+                <h2 className="panel-title">
+                  <Clock size={16} aria-hidden="true" />
+                  What&apos;s Due Next
+                </h2>
+                <span className="maintenance-queue-count">
+                  {maintenanceQueue.length > 0
+                    ? `${maintenanceQueue.length} due`
+                    : 'All clear'}
+                </span>
+              </div>
+
+              {maintenanceQueue.length === 0 ? (
+                <p className="maintenance-queue-empty">
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                  <span>
+                    All tracked parts are healthy and within their maintenance intervals.
+                  </span>
+                </p>
+              ) : (
+                <div className="queue-list">
+                  {maintenanceQueue.slice(0, 6).map((item) => {
+                    const badge = getQueueUrgencyBadge(item.urgency);
+                    const isSelected = selectedPartId === item.partId;
+                    return (
+                      <button
+                        key={item.partId}
+                        type="button"
+                        className={`queue-item-btn queue-item-btn--${item.urgency} ${
+                          isSelected ? 'is-selected' : ''
+                        }`}
+                        onClick={() => handleQueueSelectItem(item)}
+                        aria-pressed={isSelected}
+                      >
+                        <div className="queue-item-top">
+                          <span className="queue-item-name">{item.partName}</span>
+                          <span
+                            className={`scene-status-chip scene-status-chip--${badge.tone}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        <span className="queue-item-meta">
+                          {item.zone} · {item.category}
+                        </span>
+                        <span className="queue-item-reason">{item.reason}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {activeVehicle && (
             <section

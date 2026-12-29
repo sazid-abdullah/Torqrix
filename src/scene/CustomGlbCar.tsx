@@ -247,6 +247,7 @@ export function CustomGlbCar({
 
           const materialSnapshots = new Map<THREE.Material, OriginalMaterialSnapshot>();
           const matchedKeyByMeshUuid = new Map<string, string>();
+          const replacedOriginalMaterials = new Set<THREE.Material>();
 
           root.traverse((node) => {
             if (!(node instanceof THREE.Mesh)) return;
@@ -260,8 +261,15 @@ export function CustomGlbCar({
 
             // Clone materials per mesh so X-Ray ghosting and part highlights stay isolated
             if (Array.isArray(node.material)) {
-              node.material = node.material.map((m) => m.clone());
+              node.material = node.material.map((m) => {
+                if (m) {
+                  replacedOriginalMaterials.add(m);
+                  return m.clone();
+                }
+                return m;
+              });
             } else if (node.material) {
+              replacedOriginalMaterials.add(node.material);
               node.material = node.material.clone();
             }
 
@@ -272,6 +280,7 @@ export function CustomGlbCar({
                 : [];
 
             for (const mat of mats) {
+              if (!mat) continue;
               const stdMat = mat as THREE.MeshStandardMaterial;
               const hasEmissive =
                 'emissive' in stdMat && stdMat.emissive instanceof THREE.Color;
@@ -287,6 +296,14 @@ export function CustomGlbCar({
               });
             }
           });
+
+          // Dispose replaced original materials after traversal so meshes sharing an
+          // original material clone from a live instance first. Textures are intentionally
+          // preserved without disposal because cloned materials share those texture
+          // references and disposeObjectTree() owns their full cleanup on unmount/change.
+          for (const originalMat of replacedOriginalMaterials) {
+            originalMat.dispose();
+          }
 
           setParsed({
             scene: root,

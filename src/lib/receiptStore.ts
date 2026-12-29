@@ -272,9 +272,10 @@ async function idbListReceipts(
     try {
       const tx = db.transaction(TORQRIX_RECEIPTS_STORE, 'readonly');
       const store = tx.objectStore(TORQRIX_RECEIPTS_STORE);
-      const req = store.indexNames.contains('by_part')
-        ? store.index('by_part').getAll(IDBKeyRange.only([vehicleId, partId]))
-        : store.getAll();
+      const req =
+        typeof IDBKeyRange !== 'undefined' && store.indexNames.contains('by_part')
+          ? store.index('by_part').getAll(IDBKeyRange.only([vehicleId, partId]))
+          : store.getAll();
 
       req.onsuccess = () => {
         const rawList = Array.isArray(req.result) ? req.result : [];
@@ -412,6 +413,7 @@ export async function saveReceiptPhoto(
   if (hasIndexedDb()) {
     try {
       await idbPutReceipt(record);
+      memoryReceipts.delete(record.id);
       return record;
     } catch (error) {
       if (isQuotaError(error)) {
@@ -431,21 +433,26 @@ export async function listReceiptPhotos(
   vehicleId: string,
   partId: string,
 ): Promise<ReceiptPhotoRecord[]> {
+  let idbRecords: ReceiptPhotoRecord[] = [];
   if (hasIndexedDb()) {
     try {
-      return await idbListReceipts(vehicleId, partId);
+      idbRecords = await idbListReceipts(vehicleId, partId);
     } catch {
-      // Fall through to in-memory map
+      idbRecords = [];
     }
   }
 
-  const matched: ReceiptPhotoRecord[] = [];
+  const merged = new Map<string, ReceiptPhotoRecord>();
+  for (const record of idbRecords) {
+    merged.set(record.id, record);
+  }
   for (const record of memoryReceipts.values()) {
     if (record.vehicleId === vehicleId && record.partId === partId) {
-      matched.push(record);
+      merged.set(record.id, record);
     }
   }
-  return sortReceiptsNewestFirst(matched);
+
+  return sortReceiptsNewestFirst(Array.from(merged.values()));
 }
 
 export async function deleteReceiptPhoto(id: string): Promise<void> {

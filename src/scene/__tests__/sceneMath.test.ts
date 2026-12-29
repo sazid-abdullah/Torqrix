@@ -8,6 +8,7 @@ import {
   anchorToWorld,
   getCameraPreset,
   getPartVisualState,
+  type CameraAngleId,
 } from '../partColors';
 
 function makeSamplePart(overrides: Partial<VehiclePart> = {}): VehiclePart {
@@ -201,6 +202,69 @@ describe('getCameraPreset', () => {
         const [wx, , wz] = anchorToWorld(tpl.anchor, dims);
         expect(focused.target[0]).toBeCloseTo(wx, 5);
         expect(focused.target[2]).toBeCloseTo(wz, 5);
+      }
+    }
+  });
+
+  it('produces distinct finite above-ground viewpoints across all 4 camera angles, 5 archetypes, and 3 view modes', () => {
+    const angles: CameraAngleId[] = ['front34', 'rear34', 'side', 'top'];
+    const modes: ViewMode[] = ['exterior', 'interior', 'xray'];
+    const archetypes: BodyArchetype[] = ['suv', 'sedan', 'hatchback', 'pickup', 'coupe'];
+
+    for (const archetype of archetypes) {
+      const dims = ARCHETYPE_BASE_DIMENSIONS[archetype];
+
+      for (const mode of modes) {
+        // Default angle argument must match explicit 'front34'
+        expect(getCameraPreset(mode, dims)).toEqual(
+          getCameraPreset(mode, dims, null, 'front34'),
+        );
+
+        const presetsByAngle = angles.map((angle) => ({
+          angle,
+          preset: getCameraPreset(mode, dims, null, angle),
+        }));
+
+        for (const { preset } of presetsByAngle) {
+          for (const v of [...preset.position, ...preset.target]) {
+            expect(Number.isFinite(v)).toBe(true);
+          }
+          expect(preset.position[1]).toBeGreaterThan(0);
+        }
+
+        // All 4 angles must produce distinct camera positions
+        const serializedPositions = new Set(
+          presetsByAngle.map(({ preset }) =>
+            preset.position.map((v) => v.toFixed(4)).join(','),
+          ),
+        );
+        expect(serializedPositions.size).toBe(4);
+
+        // Verify expected framing geometry for non-default angles
+        const rearPreset = getCameraPreset(mode, dims, null, 'rear34');
+        expect(rearPreset.position[2]).toBeLessThan(0);
+
+        const sidePreset = getCameraPreset(mode, dims, null, 'side');
+        expect(sidePreset.position[2]).toBe(0);
+        const sidePolar = Math.atan2(
+          Math.hypot(
+            sidePreset.position[0] - sidePreset.target[0],
+            sidePreset.position[2] - sidePreset.target[2],
+          ),
+          sidePreset.position[1] - sidePreset.target[1],
+        );
+        expect(sidePolar).toBeLessThan(Math.PI * 0.485);
+
+        const topPreset = getCameraPreset(mode, dims, null, 'top');
+        const topPolar = Math.atan2(
+          Math.hypot(
+            topPreset.position[0] - topPreset.target[0],
+            topPreset.position[2] - topPreset.target[2],
+          ),
+          topPreset.position[1] - topPreset.target[1],
+        );
+        // Must stay cleanly above OrbitControls minPolarAngle (0.08)
+        expect(topPolar).toBeGreaterThan(0.08);
       }
     }
   });

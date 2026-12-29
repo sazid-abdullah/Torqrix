@@ -39,6 +39,7 @@ import {
   SCENE_PALETTE,
   getCameraPreset,
   getPartVisualState,
+  type CameraAngleId,
 } from './partColors';
 
 export interface SceneViewportProps {
@@ -47,11 +48,20 @@ export interface SceneViewportProps {
   selectedPartId: string | null;
   theme: 'dark' | 'light';
   onSelectPart: (partId: string | null) => void;
+  onToggleViewMode?: (mode: ViewMode) => void;
+  shortcutsDisabled?: boolean;
   onRotateCustomModel?: () => void;
   onMovePartAnchor?: (partId: string, anchor: NormalizedAnchor) => void;
   onSwitchToProcedural?: () => void;
   onOpenModelModal?: () => void;
 }
+
+const CAMERA_ANGLE_OPTIONS: readonly { id: CameraAngleId; label: string }[] = [
+  { id: 'front34', label: 'Front' },
+  { id: 'rear34', label: 'Rear' },
+  { id: 'side', label: 'Side' },
+  { id: 'top', label: 'Top' },
+];
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -122,10 +132,17 @@ interface CameraRigProps {
   vehicle: Vehicle;
   viewMode: ViewMode;
   selectedPart: VehiclePart | null;
+  cameraAngle: CameraAngleId;
   resetNonce: number;
 }
 
-function CameraRig({ vehicle, viewMode, selectedPart, resetNonce }: CameraRigProps) {
+function CameraRig({
+  vehicle,
+  viewMode,
+  selectedPart,
+  cameraAngle,
+  resetNonce,
+}: CameraRigProps) {
   const { camera } = useThree();
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const targetCamPos = useRef(new THREE.Vector3());
@@ -145,6 +162,7 @@ function CameraRig({ vehicle, viewMode, selectedPart, resetNonce }: CameraRigPro
       viewMode,
       latestDimensionsRef.current,
       latestSelectedPartRef.current,
+      cameraAngle,
     );
     targetCamPos.current.set(...preset.position);
     targetLookAt.current.set(...preset.target);
@@ -163,7 +181,7 @@ function CameraRig({ vehicle, viewMode, selectedPart, resetNonce }: CameraRigPro
     }
 
     isTransitioning.current = true;
-  }, [camera, vehicle.id, viewMode, selectedPartId, resetNonce]);
+  }, [camera, vehicle.id, viewMode, selectedPartId, cameraAngle, resetNonce]);
 
   useFrame((_state, delta) => {
     if (!isTransitioning.current) return;
@@ -228,6 +246,8 @@ export function SceneViewport({
   selectedPartId,
   theme,
   onSelectPart,
+  onToggleViewMode,
+  shortcutsDisabled = false,
   onRotateCustomModel,
   onMovePartAnchor,
   onSwitchToProcedural,
@@ -236,6 +256,7 @@ export function SceneViewport({
   const [showPins, setShowPins] = useState(true);
   const [heatmapEnabled, setHeatmapEnabled] = useState(true);
   const [hoveredPartId, setHoveredPartId] = useState<string | null>(null);
+  const [cameraAngle, setCameraAngle] = useState<CameraAngleId>('front34');
   const [resetNonce, setResetNonce] = useState(0);
 
   const [glbBuffer, setGlbBuffer] = useState<ArrayBuffer | null>(null);
@@ -327,6 +348,11 @@ export function SceneViewport({
     setHoveredPartId(null);
   }, [vehicle.id, viewMode]);
 
+  // Reset studio camera angle when switching vehicles
+  useEffect(() => {
+    setCameraAngle('front34');
+  }, [vehicle.id]);
+
   const selectedPart = useMemo(
     () => vehicle.parts.find((p) => p.id === selectedPartId) ?? null,
     [vehicle.parts, selectedPartId],
@@ -367,8 +393,75 @@ export function SceneViewport({
   const handleResetView = useCallback(() => {
     setPinAdjustMode(false);
     onSelectPart(null);
+    setCameraAngle('front34');
     setResetNonce((n) => n + 1);
   }, [onSelectPart]);
+
+  const handleSelectCameraAngle = useCallback(
+    (angle: CameraAngleId) => {
+      setPinAdjustMode(false);
+      onSelectPart(null);
+      setCameraAngle(angle);
+      setResetNonce((n) => n + 1);
+    },
+    [onSelectPart],
+  );
+
+  // Global desktop keyboard shortcuts for 3D viewport navigation
+  useEffect(() => {
+    if (shortcutsDisabled || sketchfabEmbedUrl) {
+      return;
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]') !== null
+        ) {
+          return;
+        }
+      }
+
+      switch (event.key) {
+        case '1':
+          onToggleViewMode?.('exterior');
+          break;
+        case '2':
+          onToggleViewMode?.('interior');
+          break;
+        case '3':
+          onToggleViewMode?.('xray');
+          break;
+        case 'p':
+        case 'P':
+          setShowPins((prev) => !prev);
+          break;
+        case 'h':
+        case 'H':
+          setHeatmapEnabled((prev) => !prev);
+          break;
+        case 'r':
+        case 'R':
+          handleResetView();
+          break;
+        default:
+          break;
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [shortcutsDisabled, sketchfabEmbedUrl, onToggleViewMode, handleResetView]);
 
   const handleGlbParseError = useCallback((message: string) => {
     setGlbError(message);
@@ -384,7 +477,7 @@ export function SceneViewport({
   );
 
   const initialPreset = useMemo(
-    () => getCameraPreset(viewMode, vehicle.dimensions, selectedPart),
+    () => getCameraPreset(viewMode, vehicle.dimensions, selectedPart, cameraAngle),
     // Initial camera mount defaults; subsequent transitions handled by CameraRig
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [vehicle.id],
@@ -559,10 +652,49 @@ export function SceneViewport({
             vehicle={vehicle}
             viewMode={viewMode}
             selectedPart={selectedPart}
+            cameraAngle={cameraAngle}
             resetNonce={resetNonce}
           />
         </Canvas>
       </SceneErrorBoundary>
+
+      {/* Studio Camera Angle Presets */}
+      <div
+        className="camera-angle-bar"
+        role="group"
+        aria-label="Camera angles"
+      >
+        {CAMERA_ANGLE_OPTIONS.map((opt) => {
+          const isActive = !selectedPart && cameraAngle === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              className={`camera-angle-btn ${isActive ? 'is-active' : ''}`}
+              aria-pressed={isActive}
+              onClick={() => handleSelectCameraAngle(opt.id)}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Desktop Keyboard Shortcut Hint Bar */}
+      <div className="kbd-hint-bar" aria-label="Keyboard shortcuts">
+        <span className="kbd-hint-item">
+          <kbd className="kbd-key">1</kbd>–<kbd className="kbd-key">3</kbd> Views
+        </span>
+        <span className="kbd-hint-item">
+          <kbd className="kbd-key">P</kbd> Pins
+        </span>
+        <span className="kbd-hint-item">
+          <kbd className="kbd-key">H</kbd> Heatmap
+        </span>
+        <span className="kbd-hint-item">
+          <kbd className="kbd-key">R</kbd> Reset
+        </span>
+      </div>
 
       {/* Top-Left HUD Controls */}
       <div className="scene-hud-top-left" role="toolbar" aria-label="Viewport tools">

@@ -29,6 +29,7 @@ import {
   type EncryptedBackupEnvelope,
 } from '../lib/backup';
 import { evaluatePartHealth } from '../lib/carResolver';
+import { exportServiceHistoryCsv } from '../lib/maintenanceIntel';
 import { formatCurrency } from '../lib/receiptStore';
 import type { PersistedGarageState } from '../lib/storage';
 import { useGarageStore } from '../store/useGarageStore';
@@ -69,6 +70,20 @@ function formatDisplayDate(iso: string): string {
 function triggerJsonDownload(payload: unknown, fileName: string): void {
   const blob = new Blob([JSON.stringify(payload, null, 2)], {
     type: 'application/json',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function triggerCsvDownload(csvText: string, fileName: string): void {
+  const blob = new Blob([csvText], {
+    type: 'text/csv;charset=utf-8',
   });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -342,6 +357,12 @@ export function BackupReportModal({
     setImportError(null);
   }
 
+  function handleExportServiceCsv() {
+    if (!activeVehicle) return;
+    const csv = exportServiceHistoryCsv(activeVehicle);
+    triggerCsvDownload(csv, `torqrix-service-log-${getDateStamp()}.csv`);
+  }
+
   const isBackupMode = mode === 'backup';
 
   return (
@@ -379,14 +400,24 @@ export function BackupReportModal({
           </div>
           <div className="backup-header-actions">
             {!isBackupMode && activeVehicle && (
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => window.print()}
-              >
-                <Printer size={15} aria-hidden="true" />
-                <span>Print / Save PDF</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={handleExportServiceCsv}
+                >
+                  <Download size={15} aria-hidden="true" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => window.print()}
+                >
+                  <Printer size={15} aria-hidden="true" />
+                  <span>Print / Save PDF</span>
+                </button>
+              </>
             )}
             <button
               type="button"

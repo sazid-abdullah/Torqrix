@@ -17,6 +17,12 @@
   --status-ok: #10b981;
   --status-warn: #f59e0b;
   --status-danger: #ef4444;
+  --status-stock: #94a3b8;
+  --status-ok-bg: #0a2920;
+  --status-warn-bg: #2f2009;
+  --status-danger-bg: #321216;
+  --hud-surface: #111827;
+  --hud-surface-hover: #1e293b;
   --grid-line: rgba(51, 65, 85, 0.32);
   --shadow-card: 0 12px 28px rgba(2, 6, 23, 0.45);
   color-scheme: dark;
@@ -40,6 +46,12 @@
   --status-ok: #059669;
   --status-warn: #d97706;
   --status-danger: #dc2626;
+  --status-stock: #64748b;
+  --status-ok-bg: #d1fae5;
+  --status-warn-bg: #fef3c7;
+  --status-danger-bg: #fee2e2;
+  --hud-surface: #ffffff;
+  --hud-surface-hover: #f1f5f9;
   --grid-line: rgba(148, 163, 184, 0.32);
   --shadow-card: 0 10px 24px rgba(15, 23, 42, 0.08);
   color-scheme: light;
@@ -605,8 +617,266 @@ select {
   color: var(--text-secondary);
 }
 
+/* Interactive 3D Scene Viewport & Solid HUD Overlays */
+.scene-viewport-wrap {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 520px;
+  min-height: 460px;
+  border-radius: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.scene-viewport-wrap > div {
+  width: 100%;
+  height: 100%;
+}
+
+.scene-viewport-wrap > .scene-hud-top-left,
+.scene-viewport-wrap > .scene-legend,
+.scene-viewport-wrap > .scene-hud-bottom-right {
+  width: auto;
+  height: auto;
+}
+
+.scene-viewport-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.scene-fallback {
+  width: 100%;
+  height: 100%;
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem 1.5rem;
+  gap: 0.85rem;
+  background-color: var(--bg-canvas);
+}
+
+.scene-hud-top-left {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.scene-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  padding: 0.42rem 0.72rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--hud-surface);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.scene-hud-btn:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--hud-surface-hover);
+  color: var(--text-primary);
+}
+
+.scene-hud-btn.is-active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.scene-legend {
+  position: absolute;
+  bottom: 0.75rem;
+  left: 0.75rem;
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.42rem 0.72rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--hud-surface);
+}
+
+.scene-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.legend-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.legend-dot--stock {
+  background-color: var(--status-stock);
+}
+
+.legend-dot--replaced {
+  background-color: var(--status-ok);
+}
+
+.legend-dot--repairing {
+  background-color: var(--status-warn);
+}
+
+.legend-dot--attention {
+  background-color: var(--status-danger);
+}
+
+.legend-dot--selected {
+  background-color: var(--accent-primary);
+}
+
+.scene-hud-bottom-right {
+  position: absolute;
+  bottom: 0.75rem;
+  right: 0.75rem;
+  z-index: 10;
+  max-width: min(360px, calc(100% - 1.5rem));
+}
+
+.scene-selected-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--accent-primary);
+  background-color: var(--hud-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.scene-selected-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.scene-selected-header {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.scene-selected-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.scene-selected-meta {
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.scene-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.46rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid var(--border-subtle);
+}
+
+.scene-status-chip--stock {
+  background-color: var(--bg-surface-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.scene-status-chip--replaced {
+  background-color: var(--status-ok-bg);
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
+.scene-status-chip--repairing {
+  background-color: var(--status-warn-bg);
+  border-color: var(--status-warn);
+  color: var(--status-warn);
+}
+
+.scene-status-chip--attention {
+  background-color: var(--status-danger-bg);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.scene-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.34rem 0.58rem;
+  border-radius: 0.45rem;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface-elevated);
+  color: var(--text-secondary);
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.scene-clear-btn:hover {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.scene-hint-pill {
+  padding: 0.42rem 0.72rem;
+  border-radius: 0.55rem;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--hud-surface);
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
 @media (max-width: 920px) {
   .workspace-shell {
     grid-template-columns: 1fr;
+  }
+
+  .scene-viewport-wrap,
+  .scene-fallback {
+    height: 360px;
+    min-height: 360px;
+  }
+
+  .scene-legend {
+    display: none;
   }
 }

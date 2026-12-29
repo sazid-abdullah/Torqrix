@@ -17,6 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { DEFAULT_PAINT_COLOR } from './lib/carResolver';
+import { SceneViewport } from './scene/SceneViewport';
 import { useGarageStore } from './store/useGarageStore';
 import type { CurrencyCode, ViewMode } from './types/vehicle';
 
@@ -32,11 +33,13 @@ export function App() {
   const vehicles = useGarageStore((s) => s.vehicles);
   const activeVehicleId = useGarageStore((s) => s.activeVehicleId);
   const viewMode = useGarageStore((s) => s.viewMode);
+  const selectedPartId = useGarageStore((s) => s.selectedPartId);
   const hydrated = useGarageStore((s) => s.hydrated);
   const hydrate = useGarageStore((s) => s.hydrate);
   const addVehicle = useGarageStore((s) => s.addVehicle);
   const setActiveVehicle = useGarageStore((s) => s.setActiveVehicle);
   const setViewMode = useGarageStore((s) => s.setViewMode);
+  const selectPart = useGarageStore((s) => s.selectPart);
   const removeVehicle = useGarageStore((s) => s.removeVehicle);
 
   const [theme, setTheme] = useState<ThemeMode>('dark');
@@ -364,24 +367,34 @@ export function App() {
               </div>
             </div>
 
-            <div className="viewport-stage">
-              <span className="viewport-icon-badge" aria-hidden="true">
-                <Box size={26} />
-              </span>
-              <h3 className="viewport-heading">
-                3D Scene Canvas Slot — Ready for Step 2 ({viewMode.toUpperCase()} View)
-              </h3>
-              <p className="viewport-copy">
-                {activeVehicle
-                  ? `${activeVehicle.displayName} (${activeVehicle.archetype.toUpperCase()}) is hydrated with ${partZoneCounts.total} dual mesh + hotspot part anchors and persisted locally.`
-                  : 'Create or select a vehicle in the left panel to bind its normalized 3D bounding box and part anchor catalog.'}
-              </p>
-              <div className="axis-legend">
-                <span className="axis-chip">+Z Front [-1, 1]</span>
-                <span className="axis-chip">+Y Up [0, 1]</span>
-                <span className="axis-chip">±X Width [-1, 1]</span>
+            {activeVehicle ? (
+              <SceneViewport
+                vehicle={activeVehicle}
+                viewMode={viewMode}
+                selectedPartId={selectedPartId}
+                theme={theme}
+                onSelectPart={selectPart}
+              />
+            ) : (
+              <div className="viewport-stage">
+                <span className="viewport-icon-badge" aria-hidden="true">
+                  <Box size={26} />
+                </span>
+                <h3 className="viewport-heading">
+                  Add a Vehicle to Launch the 3D Digital Twin
+                </h3>
+                <p className="viewport-copy">
+                  Create or select a vehicle in the left panel to render its interactive 3D
+                  body archetype, explore Exterior / Interior / X-Ray cutaways, and inspect
+                  all tracked part anchors.
+                </p>
+                <div className="axis-legend">
+                  <span className="axis-chip">+Z Front [-1, 1]</span>
+                  <span className="axis-chip">+Y Up [0, 1]</span>
+                  <span className="axis-chip">±X Width [-1, 1]</span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </section>
       </main>

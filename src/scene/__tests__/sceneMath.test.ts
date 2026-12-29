@@ -1,0 +1,225 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_PART_TEMPLATES } from '../../data/defaultParts';
+import { ARCHETYPE_BASE_DIMENSIONS } from '../../lib/carResolver';
+import type { BodyArchetype, VehiclePart, ViewMode } from '../../types/vehicle';
+import {
+  PROCEDURAL_MESH_KEYS,
+  SCENE_PALETTE,
+  anchorToWorld,
+  getCameraPreset,
+  getPartVisualState,
+} from '../partColors';
+
+function makeSamplePart(overrides: Partial<VehiclePart> = {}): VehiclePart {
+  return {
+    id: 'mech-engine-block',
+    name: 'Engine Block & Oil System',
+    category: 'Powertrain',
+    zone: 'mechanical',
+    meshKey: 'mech_engine_block',
+    anchor: [0, 0.4, 0.64],
+    status: 'stock',
+    mechanicCheck: {
+      lastCheckedAt: '2026-01-01T00:00:00.000Z',
+      lastCheckedOdometerKm: 40000,
+      nextCheckIntervalKm: 5000,
+      nextCheckIntervalMonths: 6,
+    },
+    serviceHistory: [],
+    ...overrides,
+  };
+}
+
+describe('anchorToWorld', () => {
+  it('maps normalized bounding-box anchors to exact world meters across archetypes', () => {
+    const archetypes: BodyArchetype[] = ['suv', 'sedan', 'hatchback', 'pickup', 'coupe'];
+
+    for (const archetype of archetypes) {
+      const dims = ARCHETYPE_BASE_DIMENSIONS[archetype];
+
+      // Center ground origin
+      expect(anchorToWorld([0, 0, 0], dims)).toEqual([0, 0, 0]);
+
+      // Front-left roof extreme corner (+1, 1, +1)
+      const [fx, fy, fz] = anchorToWorld([1, 1, 1], dims);
+      expect(fx).toBeCloseTo(dims.widthM / 2, 6);
+      expect(fy).toBeCloseTo(dims.heightM, 6);
+      expect(fz).toBeCloseTo(dims.lengthM / 2, 6);
+
+      // Rear-right bottom corner (-1, 0, -1)
+      const [rx, ry, rz] = anchorToWorld([-1, 0, -1], dims);
+      expect(rx).toBeCloseTo(-dims.widthM / 2, 6);
+      expect(ry).toBeCloseTo(0, 6);
+      expect(rz).toBeCloseTo(-dims.lengthM / 2, 6);
+
+      // Verify every default template anchor maps within exact physical vehicle bounds
+      for (const tpl of DEFAULT_PART_TEMPLATES) {
+        const [wx, wy, wz] = anchorToWorld(tpl.anchor, dims);
+        expect(Math.abs(wx)).toBeLessThanOrEqual(dims.widthM / 2 + 1e-9);
+        expect(wy).toBeGreaterThanOrEqual(0);
+        expect(wy).toBeLessThanOrEqual(dims.heightM + 1e-9);
+        expect(Math.abs(wz)).toBeLessThanOrEqual(dims.lengthM / 2 + 1e-9);
+      }
+    }
+  });
+});
+
+describe('getPartVisualState', () => {
+  it('keeps stock parts neutral with no tint or emissive glow', () => {
+    const part = makeSamplePart();
+    const state = getPartVisualState(part, 41200, false, false, true, '2026-03-01T00:00:00.000Z');
+    expect(state.effectiveStatus).toBe('stock');
+    expect(state.isOverdue).toBe(false);
+    expect(state.isDueSoon).toBe(false);
+    expect(state.tintHex).toBeNull();
+    expect(state.emissiveIntensity).toBe(0);
+    expect(state.pinHex).toBe(SCENE_PALETTE.statusStockPin);
+  });
+
+  it('gives due-soon stock parts a subtle amber hint while preserving neutral base paint', () => {
+    const part = makeSamplePart();
+    const state = getPartVisualState(part, 44500, false, false, true, '2026-03-01T00:00:00.000Z');
+    expect(state.effectiveStatus).toBe('stock');
+    expect(state.isOverdue).toBe(false);
+    expect(state.isDueSoon).toBe(true);
+    expect(state.tintHex).toBeNull();
+    expect(state.emissiveHex).toBe(SCENE_PALETTE.statusDueSoon);
+    expect(state.emissiveIntensity).toBeGreaterThan(0);
+    expect(state.pinHex).toBe(SCENE_PALETTE.statusDueSoon);
+  });
+
+  it('tints replaced parts emerald, repairing parts amber, and overdue parts red', () => {
+    const replaced = getPartVisualState(
+      makeSamplePart({ status: 'replaced' }),
+      41000,
+      false,
+      false,
+      true,
+      '2026-03-01T00:00:00.000Z',
+    );
+    expect(replaced.effectiveStatus).toBe('replaced');
+    expect(replaced.tintHex).toBe('#10B981');
+    expect(replaced.pinHex).toBe('#10B981');
+
+    const repairing = getPartVisualState(
+      makeSamplePart({ status: 'repairing' }),
+      48000,
+      false,
+      false,
+      true,
+      '2026-09-01T00:00:00.000Z',
+    );
+    expect(repairing.effectiveStatus).toBe('repairing');
+    expect(repairing.tintHex).toBe('#F59E0B');
+    expect(repairing.pinHex).toBe('#F59E0B');
+
+    const overdue = getPartVisualState(
+      makeSamplePart({ status: 'stock' }),
+      46200,
+      false,
+      false,
+      true,
+      '2026-03-01T00:00:00.000Z',
+    );
+    expect(overdue.isOverdue).toBe(true);
+    expect(overdue.effectiveStatus).toBe('attention');
+    expect(overdue.tintHex).toBe('#EF4444');
+    expect(overdue.pinHex).toBe('#EF4444');
+  });
+
+  it('highlights selected parts with electric cyan and supports disabling heatmap', () => {
+    const selectedOverdue = getPartVisualState(
+      makeSamplePart({ status: 'attention' }),
+      48000,
+      true,
+      false,
+      true,
+      '2026-03-01T00:00:00.000Z',
+    );
+    expect(selectedOverdue.tintHex).toBe('#0EA5E9');
+    expect(selectedOverdue.emissiveHex).toBe('#0EA5E9');
+    expect(selectedOverdue.pinHex).toBe('#0EA5E9');
+    expect(selectedOverdue.emissiveIntensity).toBeGreaterThan(0.4);
+
+    const hoveredStock = getPartVisualState(
+      makeSamplePart({ status: 'stock' }),
+      41000,
+      false,
+      true,
+      true,
+      '2026-03-01T00:00:00.000Z',
+    );
+    expect(hoveredStock.emissiveHex).toBe(SCENE_PALETTE.hoverCyan);
+    expect(hoveredStock.emissiveIntensity).toBeGreaterThan(0);
+
+    const heatmapOff = getPartVisualState(
+      makeSamplePart({ status: 'attention' }),
+      48000,
+      false,
+      false,
+      false,
+      '2026-03-01T00:00:00.000Z',
+    );
+    expect(heatmapOff.effectiveStatus).toBe('attention');
+    expect(heatmapOff.tintHex).toBeNull();
+    expect(heatmapOff.emissiveIntensity).toBe(0);
+  });
+});
+
+describe('getCameraPreset', () => {
+  it('returns finite above-ground camera presets for all view modes and archetypes', () => {
+    const modes: ViewMode[] = ['exterior', 'interior', 'xray'];
+    const archetypes: BodyArchetype[] = ['suv', 'sedan', 'hatchback', 'pickup', 'coupe'];
+
+    for (const archetype of archetypes) {
+      const dims = ARCHETYPE_BASE_DIMENSIONS[archetype];
+      for (const mode of modes) {
+        const preset = getCameraPreset(mode, dims);
+        for (const v of [...preset.position, ...preset.target]) {
+          expect(Number.isFinite(v)).toBe(true);
+        }
+        expect(preset.position[1]).toBeGreaterThan(0);
+      }
+
+      // Focused part zoom across every template part must remain finite and above ground
+      for (const tpl of DEFAULT_PART_TEMPLATES) {
+        const mode: ViewMode =
+          tpl.zone === 'interior'
+            ? 'interior'
+            : tpl.zone === 'mechanical'
+              ? 'xray'
+              : 'exterior';
+        const focused = getCameraPreset(mode, dims, {
+          anchor: tpl.anchor,
+          zone: tpl.zone,
+        });
+        for (const v of [...focused.position, ...focused.target]) {
+          expect(Number.isFinite(v)).toBe(true);
+        }
+        expect(focused.position[1]).toBeGreaterThan(0);
+
+        const [wx, , wz] = anchorToWorld(tpl.anchor, dims);
+        expect(focused.target[0]).toBeCloseTo(wx, 5);
+        expect(focused.target[2]).toBeCloseTo(wz, 5);
+      }
+    }
+  });
+});
+
+describe('PROCEDURAL_MESH_KEYS', () => {
+  it('covers 100% of DEFAULT_PART_TEMPLATES meshKeys with zero missing or duplicate keys', () => {
+    const uniqueProcedural = new Set(PROCEDURAL_MESH_KEYS);
+    expect(uniqueProcedural.size).toBe(PROCEDURAL_MESH_KEYS.length);
+
+    const templateMeshKeys = DEFAULT_PART_TEMPLATES.map((tpl) => tpl.meshKey);
+    const uniqueTemplate = new Set(templateMeshKeys);
+    expect(uniqueTemplate.size).toBe(DEFAULT_PART_TEMPLATES.length);
+
+    const missing = templateMeshKeys.filter((key) => !uniqueProcedural.has(key));
+    const extra = PROCEDURAL_MESH_KEYS.filter((key) => !uniqueTemplate.has(key));
+
+    expect(missing).toEqual([]);
+    expect(extra).toEqual([]);
+    expect(PROCEDURAL_MESH_KEYS.length).toBe(38);
+  });
+});

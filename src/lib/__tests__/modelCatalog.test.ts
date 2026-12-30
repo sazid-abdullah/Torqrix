@@ -2,16 +2,21 @@ import { Document, NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CC0_CATALOG_JSON_URL,
   clearCatalogCache,
+  clearCc0CatalogCache,
   fetchCatalogGlbBuffer,
+  fetchRemoteGlbBuffer,
   findCatalogModelForVehicle,
   loadLocalModelCatalog,
+  parseCc0CarCatalog,
   parseLocalModelCatalog,
   sanitizeCatalogModelPath,
+  searchCc0CarModels,
   type CatalogCarModel,
   type LocalModelCatalog,
 } from '../modelCatalog';
-import { validateGlbBuffer } from '../modelStore';
+import { MAX_GLB_BYTES, validateGlbBuffer } from '../modelStore';
 
 interface NodeFsPromises {
   mkdtemp: (prefix: string) => Promise<string>;
@@ -156,6 +161,7 @@ async function buildTinyValidGltfGlbBytes(): Promise<Uint8Array> {
 
 afterEach(() => {
   clearCatalogCache();
+  clearCc0CatalogCache();
 });
 
 describe('sanitizeCatalogModelPath', () => {
@@ -440,6 +446,69 @@ describe('loadLocalModelCatalog & fetchCatalogGlbBuffer', () => {
     expect(emptyBadJson).toEqual({ version: 1, models: [] });
   });
 
+  it('does NOT cache transient network, HTTP, or JSON errors and recovers once online', async () => {
+    const recoveringFetch = vi
+      .fn()
+      // 1st call: transient network error
+      .mockRejectedValueOnce(new Error('Offline'))
+      // 2nd call: transient HTTP 503
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({}),
+      })
+      // 3rd call: transient corrupt JSON
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Truncated JSON');
+        },
+      })
+      // 4th call: recovered online response
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          version: 1,
+          models: [
+            {
+              slug: 'recovered-suv',
+              name: 'Recovered SUV',
+              path: './models/recovered-suv.glb',
+              archetype: 'suv',
+              rotationYDeg: 0,
+              sizeBytes: 320_000,
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            },
+          ],
+        }),
+      }) as unknown as typeof fetch;
+
+    expect(await loadLocalModelCatalog(recoveringFetch)).toEqual({
+      version: 1,
+      models: [],
+    });
+    expect(await loadLocalModelCatalog(recoveringFetch)).toEqual({
+      version: 1,
+      models: [],
+    });
+    expect(await loadLocalModelCatalog(recoveringFetch)).toEqual({
+      version: 1,
+      models: [],
+    });
+
+    const recovered = await loadLocalModelCatalog(recoveringFetch);
+    expect(recovered.models).toHaveLength(1);
+    expect(recovered.models[0].slug).toBe('recovered-suv');
+    expect(recoveringFetch).toHaveBeenCalledTimes(4);
+
+    // Subsequent call uses cached successful result without another network request
+    const cached = await loadLocalModelCatalog(recoveringFetch);
+    expect(cached).toBe(recovered);
+    expect(recoveringFetch).toHaveBeenCalledTimes(4);
+  });
+
   it('fetches and validates valid catalog .GLB buffers and rejects unsafe paths or corrupted payloads', async () => {
     const validEntry: CatalogCarModel = {
       slug: 'nissan-xtrail-2014',
@@ -492,6 +561,271 @@ describe('loadLocalModelCatalog & fetchCatalogGlbBuffer', () => {
       arrayBuffer: async () => new ArrayBuffer(0),
     }) as unknown as typeof fetch;
     await expect(fetchCatalogGlbBuffer(validEntry, err404Fetch)).rejects.toThrow(/404/);
+  });
+});
+
+describe('parseCc0CarCatalog', () => {
+  it('parses array and envelope schemas, resolves relative mint.gg thumbnails, rejects non-https glbUrls, and filters strictly to vehicles', () => {
+    const sampleItems = [
+      {
+        id: 'suv-1',
+        name: 'Urban Explorer SUV',
+        category: 'Vehicles',
+        glbUrl: 'https://cdn.mint.gg/models/urban-suv.glb',
+        url: 'https://mint.gg/models/urban-suv',
+        frontImageUrl: '/images/urban-suv.webp',
+        triangles: 18420,
+        glbBytes: 1_450_000,
+      },
+      {
+        id: 'coupe-2',
+        name: 'Track Sports Car',
+        category: 'Props',
+        glb_url: 'https://cdn.mint.gg/models/track-car.glb',
+        pageUrl: 'http://insecure.example/page',
+        image: 'https://cdn.mint.gg/thumbs/track-car.png',
+        triangleCount: 24_100,
+        fileSize: 2_100_000,
+        license: 'CC0 Public Domain',
+      },
+      // Non-vehicle item must be filtered out (even with Cartoon category)
+      {
+        id: 'chair-3',
+        name: 'Wooden Dining Chair',
+        category: 'Furniture',
+        glbUrl: 'https://cdn.mint.gg/models/chair.glb',
+        imageUrl: '/images/chair.png',
+      },
+      {
+        id: 'cartoon-tree',
+        name: 'Stylized Oak Tree',
+        category: 'Cartoon Nature',
+        glbUrl: 'https://cdn.mint.gg/models/tree.glb',
+      },
+      // Non-https glbUrl must be rejected
+      {
+        id: 'http-sedan',
+        name: 'Insecure Sedan',
+        category: 'Cars',
+        glbUrl: 'http://cdn.mint.gg/models/sedan.glb',
+      },
+      {
+        id: 'js-truck',
+        name: 'Bad Pickup Truck',
+        category: 'Vehicles',
+        glbUrl: 'javascript:alert(1)',
+      },
+      // Invalid thumbnail protocols become null while preserving the car entry
+      {
+        id: 'pickup-4',
+        name: 'Utility Pickup',
+        category: 'Transport',
+        glbUrl: 'https://cdn.mint.gg/models/pickup.glb',
+        imageUrl: 'http://insecure.example/pickup.png',
+        frontImage: '//evil.example/hijack.png',
+        triangles: -10,
+        sizeBytes: Number.NaN,
+      },
+    ];
+
+    const fromArray = parseCc0CarCatalog(sampleItems);
+    expect(fromArray).toHaveLength(3);
+    expect(fromArray[0]).toEqual({
+      id: 'suv-1',
+      name: 'Urban Explorer SUV',
+      category: 'Vehicles',
+      glbUrl: 'https://cdn.mint.gg/models/urban-suv.glb',
+      pageUrl: 'https://mint.gg/models/urban-suv',
+      thumbnailUrl: 'https://mint.gg/images/urban-suv.webp',
+      triangles: 18420,
+      sizeBytes: 1_450_000,
+      license: 'CC0 1.0',
+    });
+    // Non-https pageUrl falls back to glbUrl; automotive keyword in name passes even under Props category
+    expect(fromArray[1]).toEqual({
+      id: 'coupe-2',
+      name: 'Track Sports Car',
+      category: 'Props',
+      glbUrl: 'https://cdn.mint.gg/models/track-car.glb',
+      pageUrl: 'https://cdn.mint.gg/models/track-car.glb',
+      thumbnailUrl: 'https://cdn.mint.gg/thumbs/track-car.png',
+      triangles: 24100,
+      sizeBytes: 2_100_000,
+      license: 'CC0 Public Domain',
+    });
+    expect(fromArray[2]).toEqual({
+      id: 'pickup-4',
+      name: 'Utility Pickup',
+      category: 'Transport',
+      glbUrl: 'https://cdn.mint.gg/models/pickup.glb',
+      pageUrl: 'https://cdn.mint.gg/models/pickup.glb',
+      thumbnailUrl: null,
+      triangles: null,
+      sizeBytes: null,
+      license: 'CC0 1.0',
+    });
+
+    // Supports { models }, { items }, and { results } envelopes identically
+    expect(parseCc0CarCatalog({ models: sampleItems })).toEqual(fromArray);
+    expect(parseCc0CarCatalog({ items: sampleItems })).toEqual(fromArray);
+    expect(parseCc0CarCatalog({ results: sampleItems })).toEqual(fromArray);
+    expect(parseCc0CarCatalog(null)).toEqual([]);
+    expect(parseCc0CarCatalog({ unknown: sampleItems })).toEqual([]);
+  });
+});
+
+describe('searchCc0CarModels', () => {
+  it('ranks exact phrase > all tokens > partial token overlap, caps at 12, and caches successful loads', async () => {
+    const models = [
+      {
+        id: 'partial-only',
+        name: 'Family Car',
+        category: 'Vehicles',
+        glbUrl: 'https://cdn.mint.gg/family-car.glb',
+      },
+      {
+        id: 'all-tokens-split',
+        name: 'GT Car Sports Edition',
+        category: 'Vehicles',
+        glbUrl: 'https://cdn.mint.gg/gt-car-sports.glb',
+      },
+      {
+        id: 'exact-phrase',
+        name: 'Red Sports Car',
+        category: 'Vehicles',
+        glbUrl: 'https://cdn.mint.gg/red-sports-car.glb',
+      },
+      {
+        id: 'exact-name',
+        name: 'Sports Car',
+        category: 'Vehicles',
+        glbUrl: 'https://cdn.mint.gg/sports-car.glb',
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: `extra-suv-${idx}`,
+        name: `Compact SUV ${idx + 1}`,
+        category: 'Vehicles',
+        glbUrl: `https://cdn.mint.gg/suv-${idx + 1}.glb`,
+      })),
+    ];
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ models }),
+    }) as unknown as typeof fetch;
+
+    const ranked = await searchCc0CarModels('sports car', fetchMock);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      CC0_CATALOG_JSON_URL,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(ranked.map((m) => m.id)).toEqual([
+      'exact-name',
+      'exact-phrase',
+      'all-tokens-split',
+      'partial-only',
+    ]);
+
+    // Cached call does not refetch; empty query returns first 12 vehicles
+    const allFirst12 = await searchCc0CarModels('', fetchMock);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(allFirst12).toHaveLength(12);
+    expect(allFirst12[0].id).toBe('partial-only');
+
+    // forceRefresh triggers a fresh network request
+    await searchCc0CarModels('suv', fetchMock, true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('fetchRemoteGlbBuffer', () => {
+  it('accepts valid glTF 2.0 .GLB over https:', async () => {
+    const validGlb = makeMinimalGlbBuffer(96);
+    const okFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-length': '96' }),
+      arrayBuffer: async () => validGlb,
+    }) as unknown as typeof fetch;
+
+    const loaded = await fetchRemoteGlbBuffer(
+      'https://cdn.mint.gg/models/sedan.glb',
+      okFetch,
+    );
+    expect(loaded.byteLength).toBe(96);
+    expect(validateGlbBuffer(loaded).valid).toBe(true);
+    expect(okFetch).toHaveBeenCalledWith(
+      'https://cdn.mint.gg/models/sedan.glb',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
+  it('rejects non-https URLs before calling fetch', async () => {
+    const neverFetch = vi.fn() as unknown as typeof fetch;
+
+    await expect(
+      fetchRemoteGlbBuffer('http://cdn.mint.gg/models/sedan.glb', neverFetch),
+    ).rejects.toThrow(/https/i);
+    await expect(
+      fetchRemoteGlbBuffer('javascript:alert(1)', neverFetch),
+    ).rejects.toThrow(/https/i);
+    await expect(fetchRemoteGlbBuffer('not a url', neverFetch)).rejects.toThrow(
+      /invalid url/i,
+    );
+    expect(neverFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversize Content-Length before reading arrayBuffer()', async () => {
+    const arrayBufferSpy = vi.fn().mockResolvedValue(makeMinimalGlbBuffer(64));
+    const hugeFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-length': String(MAX_GLB_BYTES + 1024),
+      }),
+      arrayBuffer: arrayBufferSpy,
+    }) as unknown as typeof fetch;
+
+    await expect(
+      fetchRemoteGlbBuffer('https://cdn.mint.gg/huge-car.glb', hugeFetch),
+    ).rejects.toThrow(/25 MB/i);
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects corrupt magic headers and returns a helpful CORS/network fallback error on fetch failure', async () => {
+    const badMagic = new Uint8Array([
+      0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]).buffer;
+    const corruptFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-length': '12' }),
+      arrayBuffer: async () => badMagic,
+    }) as unknown as typeof fetch;
+
+    await expect(
+      fetchRemoteGlbBuffer('https://cdn.mint.gg/corrupt.glb', corruptFetch),
+    ).rejects.toThrow(/magic header/i);
+
+    const corsBlockedFetch = vi
+      .fn()
+      .mockRejectedValue(new TypeError('Failed to fetch')) as unknown as typeof fetch;
+
+    await expect(
+      fetchRemoteGlbBuffer('https://cdn.mint.gg/cors-blocked.glb', corsBlockedFetch),
+    ).rejects.toThrow(/CORS.*Download \.GLB.*drag & drop/i);
+
+    const abortErr = new Error('The operation was aborted');
+    abortErr.name = 'AbortError';
+    const timeoutFetch = vi
+      .fn()
+      .mockRejectedValue(abortErr) as unknown as typeof fetch;
+
+    await expect(
+      fetchRemoteGlbBuffer('https://cdn.mint.gg/slow.glb', timeoutFetch),
+    ).rejects.toThrow(/timed out/i);
   });
 });
 

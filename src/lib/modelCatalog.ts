@@ -26,6 +26,17 @@ export interface LocalModelCatalog {
 }
 
 const CATALOG_URL = './models/catalog.json';
+export const CC0_CATALOG_JSON_URL =
+  'https://raw.githubusercontent.com/mintdotgg/free-3d-models/main/catalog.json';
+const CC0_THUMBNAIL_BASE = 'https://mint.gg';
+const CC0_CATALOG_TIMEOUT_MS = 12_000;
+const REMOTE_GLB_TIMEOUT_MS = 20_000;
+const CC0_MAX_RESULTS = 12;
+const HTTPS_PREFIX_RE = /^https:\/\//i;
+const CC0_AUTOMOTIVE_NAME_RE =
+  /\b(car|suv|sedan|hatchback|pickup|truck|coupe|jeep|van|minivan|wagon|convertible|roadster|supercar|race\s*car|sports\s*car|taxi|cab|offroad|4x4|crossover)\b/i;
+const CC0_NON_VEHICLE_CAR_WORD_RE =
+  /\b(cartoon|card|cards|cardboard|carpet|carrot|scarf)\b/i;
 const SAFE_CATALOG_MODEL_PATH_RE = /^\.\/models\/[a-z0-9][a-z0-9._-]*\.glb$/i;
 const SLUG_RE = /^[a-z0-9-]+$/;
 const VALID_ARCHETYPES = new Set<BodyArchetype>([
@@ -37,7 +48,20 @@ const VALID_ARCHETYPES = new Set<BodyArchetype>([
 ]);
 const VALID_ROTATIONS = new Set<ModelRotationYDeg>([0, 90, 180, 270]);
 
+export interface Cc0CarModelResult {
+  id: string;
+  name: string;
+  category: string;
+  glbUrl: string;
+  pageUrl: string;
+  thumbnailUrl: string | null;
+  triangles: number | null;
+  sizeBytes: number | null;
+  license: string;
+}
+
 let cachedCatalog: LocalModelCatalog | null = null;
+let cachedCc0Catalog: Cc0CarModelResult[] | null = null;
 
 function emptyCatalog(): LocalModelCatalog {
   return { version: 1, models: [] };
@@ -178,7 +202,8 @@ export function parseLocalModelCatalog(raw: unknown): LocalModelCatalog {
 
 /**
  * Loads `./models/catalog.json` with in-memory caching, gracefully returning
- * an empty catalog on 404, offline failure, or invalid JSON.
+ * an empty catalog on 404, offline failure, or invalid JSON without poisoning
+ * the cache so subsequent calls recover once online.
  */
 export async function loadLocalModelCatalog(
   fetchImpl: typeof globalThis.fetch | undefined = globalThis.fetch,
@@ -189,27 +214,455 @@ export async function loadLocalModelCatalog(
   }
 
   if (typeof fetchImpl !== 'function') {
-    cachedCatalog = emptyCatalog();
-    return cachedCatalog;
+    return emptyCatalog();
   }
 
   try {
     const response = await fetchImpl(CATALOG_URL);
     if (!response || !response.ok) {
-      cachedCatalog = emptyCatalog();
-      return cachedCatalog;
+      return emptyCatalog();
     }
     const payload: unknown = await response.json();
-    cachedCatalog = parseLocalModelCatalog(payload);
-    return cachedCatalog;
+    const parsed = parseLocalModelCatalog(payload);
+    cachedCatalog = parsed;
+    return parsed;
   } catch {
-    cachedCatalog = emptyCatalog();
-    return cachedCatalog;
+    return emptyCatalog();
   }
 }
 
 export function clearCatalogCache(): void {
   cachedCatalog = null;
+}
+
+export function clearCc0CatalogCache(): void {
+  cachedCc0Catalog = null;
+}
+
+function sanitizeHttpsUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || !HTTPS_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.hostname.length === 0) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCc0ThumbnailUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) {
+      return null;
+    }
+    try {
+      const resolved = new URL(trimmed, CC0_THUMBNAIL_BASE);
+      if (resolved.protocol !== 'https:' || resolved.hostname.length === 0) {
+        return null;
+      }
+      return resolved.href;
+    } catch {
+      return null;
+    }
+  }
+  return sanitizeHttpsUrl(trimmed);
+}
+
+function parseOptionalNonNegativeInt(...values: unknown[]): number | null {
+  for (const raw of values) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      return Math.round(raw);
+    }
+  }
+  return null;
+}
+
+function extractCc0CatalogArray(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  if (!raw || typeof raw !== 'object') {
+    return [];
+  }
+  const envelope = raw as Record<string, unknown>;
+  if (Array.isArray(envelope.models)) return envelope.models;
+  if (Array.isArray(envelope.items)) return envelope.items;
+  if (Array.isArray(envelope.results)) return envelope.results;
+  return [];
+}
+
+function isAutomotiveCategory(normalizedCategory: string): boolean {
+  if (!normalizedCategory) {
+    return false;
+  }
+  if (
+    normalizedCategory.includes('vehicle') ||
+    normalizedCategory.includes('transport') ||
+    normalizedCategory.includes('automotive')
+  ) {
+    return true;
+  }
+  if (
+    normalizedCategory.includes('car') &&
+    !CC0_NON_VEHICLE_CAR_WORD_RE.test(normalizedCategory)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parses and sanitizes the public CC0 car catalog JSON payload, supporting
+ * either an array root or `{ models | items | results }` envelopes, and
+ * filtering strictly to vehicle/car entries with valid `https:` `.GLB` links.
+ */
+export function parseCc0CarCatalog(raw: unknown): Cc0CarModelResult[] {
+  const rawItems = extractCc0CatalogArray(raw);
+  if (rawItems.length === 0) {
+    return [];
+  }
+
+  const seenIds = new Set<string>();
+  const results: Cc0CarModelResult[] = [];
+
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const entry = item as Record<string, unknown>;
+
+    const glbUrl =
+      sanitizeHttpsUrl(entry.glbUrl) ?? sanitizeHttpsUrl(entry.glb_url);
+    if (!glbUrl) {
+      continue;
+    }
+
+    const name = cleanOptionalString(entry.name);
+    if (!name) {
+      continue;
+    }
+
+    const rawCategory = cleanOptionalString(entry.category) ?? '';
+    const normalizedCategory = rawCategory.toLowerCase();
+    if (
+      !isAutomotiveCategory(normalizedCategory) &&
+      !CC0_AUTOMOTIVE_NAME_RE.test(name)
+    ) {
+      continue;
+    }
+
+    const id =
+      cleanOptionalString(entry.id) ??
+      (typeof entry.id === 'number' && Number.isFinite(entry.id)
+        ? String(entry.id)
+        : undefined) ??
+      cleanOptionalString(entry.slug) ??
+      glbUrl;
+    if (seenIds.has(id)) {
+      continue;
+    }
+
+    const pageUrl =
+      sanitizeHttpsUrl(entry.url) ??
+      sanitizeHttpsUrl(entry.pageUrl) ??
+      sanitizeHttpsUrl(entry.page) ??
+      glbUrl;
+
+    const thumbnailUrl =
+      sanitizeCc0ThumbnailUrl(entry.imageUrl) ??
+      sanitizeCc0ThumbnailUrl(entry.frontImageUrl) ??
+      sanitizeCc0ThumbnailUrl(entry.previewImageUrl) ??
+      sanitizeCc0ThumbnailUrl(entry.image) ??
+      sanitizeCc0ThumbnailUrl(entry.frontImage) ??
+      null;
+
+    const triangles = parseOptionalNonNegativeInt(
+      entry.triangles,
+      entry.triangleCount,
+    );
+    const sizeBytes = parseOptionalNonNegativeInt(
+      entry.glbBytes,
+      entry.sizeBytes,
+      entry.fileSize,
+    );
+    const license = cleanOptionalString(entry.license) ?? 'CC0 1.0';
+
+    seenIds.add(id);
+    results.push({
+      id,
+      name,
+      category: rawCategory || 'Vehicles',
+      glbUrl,
+      pageUrl,
+      thumbnailUrl,
+      triangles,
+      sizeBytes,
+      license,
+    });
+  }
+
+  return results;
+}
+
+function tokenizeCc0Query(query: string): string[] {
+  return query
+    .trim()
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+}
+
+function rankCc0CarModels(
+  catalog: Cc0CarModelResult[],
+  query: string,
+): Cc0CarModelResult[] {
+  const tokens = tokenizeCc0Query(query);
+  if (tokens.length === 0) {
+    return catalog.slice(0, CC0_MAX_RESULTS);
+  }
+
+  const trimmedLower = query.trim().toLowerCase();
+  const normalizedPhrase = tokens.join(' ');
+  const scored: { item: Cc0CarModelResult; score: number; index: number }[] =
+    [];
+
+  for (let index = 0; index < catalog.length; index++) {
+    const item = catalog[index];
+    const nameLower = item.name.toLowerCase();
+    const categoryLower = item.category.toLowerCase();
+    const haystack = `${nameLower} ${categoryLower}`;
+    const normalizedName = nameLower.replace(/[^a-z0-9]+/g, ' ').trim();
+    const normalizedHaystack = haystack.replace(/[^a-z0-9]+/g, ' ').trim();
+
+    let matchedTokenCount = 0;
+    let nameTokenCount = 0;
+    for (const token of tokens) {
+      if (haystack.includes(token)) {
+        matchedTokenCount++;
+        if (nameLower.includes(token)) {
+          nameTokenCount++;
+        }
+      }
+    }
+
+    if (matchedTokenCount === 0) {
+      continue;
+    }
+
+    let score = 0;
+    if (normalizedName === normalizedPhrase) {
+      score += 1000;
+    }
+    if (
+      normalizedName.includes(normalizedPhrase) ||
+      (trimmedLower.length > 0 && nameLower.includes(trimmedLower))
+    ) {
+      score += 500;
+    } else if (
+      normalizedHaystack.includes(normalizedPhrase) ||
+      (trimmedLower.length > 0 && haystack.includes(trimmedLower))
+    ) {
+      score += 300;
+    }
+
+    if (nameTokenCount === tokens.length) {
+      score += 200;
+    } else if (matchedTokenCount === tokens.length) {
+      score += 120;
+    }
+
+    score += nameTokenCount * 20;
+    score += matchedTokenCount * 10;
+    score += (matchedTokenCount / tokens.length) * 15;
+
+    scored.push({ item, score, index });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored.slice(0, CC0_MAX_RESULTS).map((entry) => entry.item);
+}
+
+/**
+ * Searches the public CC0 1.0 remote car catalog JSON with 12s timeout and
+ * success-only in-memory caching.
+ */
+export async function searchCc0CarModels(
+  query: string,
+  fetchImpl: typeof globalThis.fetch | undefined = globalThis.fetch,
+  forceRefresh = false,
+): Promise<Cc0CarModelResult[]> {
+  if (!forceRefresh && cachedCc0Catalog !== null) {
+    return rankCc0CarModels(cachedCc0Catalog, query);
+  }
+
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Network search is unavailable in this environment.');
+  }
+
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller !== null
+      ? setTimeout(() => controller.abort(), CC0_CATALOG_TIMEOUT_MS)
+      : null;
+
+  let response: Response;
+  try {
+    response = await fetchImpl(
+      CC0_CATALOG_JSON_URL,
+      controller ? { signal: controller.signal } : undefined,
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('Free CC0 car catalog request timed out. Please try again.');
+    }
+    throw new Error(
+      'Unable to reach the Free CC0 car catalog right now. Check your internet connection or upload a local .GLB file.',
+    );
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!response || !response.ok) {
+    const status = response ? response.status : 'unknown';
+    throw new Error(
+      `Failed to load the Free CC0 car catalog (HTTP ${status}).`,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error('Received an invalid response from the Free CC0 car catalog.');
+  }
+
+  const parsed = parseCc0CarCatalog(payload);
+  cachedCc0Catalog = parsed;
+  return rankCc0CarModels(parsed, query);
+}
+
+/**
+ * Fetches and glTF-2.0-validates a remote `https://` `.GLB` file with
+ * `Content-Length` guard and a 20s timeout.
+ */
+export async function fetchRemoteGlbBuffer(
+  rawUrl: string,
+  fetchImpl: typeof globalThis.fetch | undefined = globalThis.fetch,
+): Promise<ArrayBuffer> {
+  const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!trimmed) {
+    throw new Error('Please enter an https:// .GLB URL.');
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid URL. Please enter a valid https:// .GLB URL.');
+  }
+
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname.length === 0) {
+    throw new Error('Only secure https:// .GLB URLs are supported.');
+  }
+
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Network fetch is unavailable in this environment.');
+  }
+
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller !== null
+      ? setTimeout(() => controller.abort(), REMOTE_GLB_TIMEOUT_MS)
+      : null;
+
+  try {
+    let response: Response;
+    try {
+      response = await fetchImpl(
+        parsedUrl.href,
+        controller ? { signal: controller.signal } : undefined,
+      );
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error(
+          'Remote .GLB download timed out after 20 seconds. Use direct Download .GLB and drag & drop it into Section 2.',
+        );
+      }
+      throw new Error(
+        'Direct browser fetch was blocked by CORS or a network error. Use "Download .GLB" directly, then drag & drop the file into Section 2.',
+      );
+    }
+
+    if (!response || !response.ok) {
+      const status = response ? response.status : 'unknown';
+      throw new Error(
+        `Failed to fetch remote .GLB (HTTP ${status}). Try downloading the .GLB directly and dragging it into Section 2.`,
+      );
+    }
+
+    const contentLengthHeader =
+      typeof response.headers?.get === 'function'
+        ? response.headers.get('content-length')
+        : null;
+    if (contentLengthHeader !== null && contentLengthHeader.trim() !== '') {
+      const declaredBytes = Number(contentLengthHeader.trim());
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_GLB_BYTES) {
+        const maxMb = Math.round(MAX_GLB_BYTES / (1024 * 1024));
+        throw new Error(
+          `Remote .GLB exceeds the ${maxMb} MB offline limit (${(
+            declaredBytes /
+            (1024 * 1024)
+          ).toFixed(1)} MB).`,
+        );
+      }
+    }
+
+    let buffer: ArrayBuffer;
+    try {
+      buffer = await response.arrayBuffer();
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error(
+          'Remote .GLB download timed out after 20 seconds. Use direct Download .GLB and drag & drop it into Section 2.',
+        );
+      }
+      throw new Error(
+        'Failed reading remote .GLB stream (CORS or network interruption). Download the .GLB directly and drag & drop it into Section 2.',
+      );
+    }
+
+    const validation = validateGlbBuffer(buffer);
+    if (!validation.valid) {
+      throw new Error(
+        validation.error ?? 'Remote file is not a valid glTF 2.0 .GLB model.',
+      );
+    }
+
+    return buffer;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 /**

@@ -35,6 +35,7 @@ export interface CustomGlbCarProps {
   onUnhoverPart: (partId: string) => void;
   onMoveSelectedPin: (anchor: NormalizedAnchor) => void;
   onParseError: (message: string) => void;
+  onModelReady?: () => void;
 }
 
 interface OriginalMaterialSnapshot {
@@ -211,10 +212,13 @@ export function CustomGlbCar({
   onUnhoverPart,
   onMoveSelectedPin,
   onParseError,
+  onModelReady,
 }: CustomGlbCarProps) {
   const [parsed, setParsed] = useState<ParsedGlbAsset | null>(null);
   const onParseErrorRef = useRef(onParseError);
   onParseErrorRef.current = onParseError;
+  const onModelReadyRef = useRef(onModelReady);
+  onModelReadyRef.current = onModelReady;
 
   // Parse .GLB ArrayBuffer into an isolated Three.js scene and dispose cleanly on change/unmount
   useEffect(() => {
@@ -311,6 +315,7 @@ export function CustomGlbCar({
             materialSnapshots,
             matchedKeyByMeshUuid,
           });
+          onModelReadyRef.current?.();
         },
         (error) => {
           if (cancelled) return;

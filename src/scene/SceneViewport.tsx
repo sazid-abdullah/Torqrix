@@ -31,6 +31,12 @@ import {
 } from 'lucide-react';
 import * as THREE from 'three';
 import {
+  fetchCatalogGlbBuffer,
+  findCatalogModelForVehicle,
+  loadLocalModelCatalog,
+  type CatalogCarModel,
+} from '../lib/modelCatalog';
+import {
   buildSketchfabEmbedUrl,
   loadVehicleModel,
 } from '../lib/modelStore';
@@ -69,6 +75,8 @@ const CAMERA_ANGLE_OPTIONS: readonly { id: CameraAngleId; label: string }[] = [
   { id: 'side', label: 'Side' },
   { id: 'top', label: 'Top' },
 ];
+
+const catalogGlbBufferCache = new Map<string, ArrayBuffer>();
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -394,10 +402,16 @@ export function SceneViewport({
   const [glbBuffer, setGlbBuffer] = useState<ArrayBuffer | null>(null);
   const [glbLoading, setGlbLoading] = useState(false);
   const [glbError, setGlbError] = useState<string | null>(null);
+  const [catalogGlb, setCatalogGlb] = useState<{
+    entry: CatalogCarModel;
+    buffer: ArrayBuffer;
+  } | null>(null);
+  const [glbReadyNonce, setGlbReadyNonce] = useState(0);
   const [pinAdjustMode, setPinAdjustMode] = useState(false);
 
   const isCustomGlb =
     vehicle.renderSource === 'custom' && vehicle.customModel?.source === 'glb';
+  const isAutoCatalogMode = vehicle.renderSource === undefined;
 
   const sketchfabEmbedUrl = useMemo(() => {
     if (
@@ -453,14 +467,81 @@ export function SceneViewport({
     };
   }, [isCustomGlb, vehicle.id, vehicle.customModel?.addedAt]);
 
+  // Auto-load matching bundled local catalog .GLB when in auto mode (renderSource === undefined).
+  // Respects explicit renderSource === 'procedural' and falls back silently on miss/error.
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!isAutoCatalogMode) {
+      setCatalogGlb(null);
+      return;
+    }
+
+    setCatalogGlb(null);
+
+    loadLocalModelCatalog()
+      .then(async (catalog) => {
+        if (cancelled) return;
+        const match = findCatalogModelForVehicle(catalog, {
+          make: vehicle.make,
+          model: vehicle.model,
+          year: vehicle.year,
+          archetype: vehicle.archetype,
+        });
+        if (!match) {
+          setCatalogGlb(null);
+          return;
+        }
+
+        const cached = catalogGlbBufferCache.get(match.path);
+        if (cached) {
+          setCatalogGlb({ entry: match, buffer: cached });
+          return;
+        }
+
+        const buffer = await fetchCatalogGlbBuffer(match);
+        if (cancelled) return;
+        catalogGlbBufferCache.set(match.path, buffer);
+        setCatalogGlb({ entry: match, buffer });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCatalogGlb(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isAutoCatalogMode,
+    vehicle.make,
+    vehicle.model,
+    vehicle.year,
+    vehicle.archetype,
+  ]);
+
   const renderingCustomGlb =
     isCustomGlb && glbBuffer !== null && glbError === null;
+  const renderingCatalogGlb =
+    !renderingCustomGlb && isAutoCatalogMode && catalogGlb !== null;
+  const renderingAnyGlb = renderingCustomGlb || renderingCatalogGlb;
+  const activeGlbBuffer = renderingCustomGlb
+    ? glbBuffer
+    : renderingCatalogGlb
+      ? catalogGlb.buffer
+      : null;
+  const activeGlbRotationYDeg = renderingCustomGlb
+    ? (vehicle.customModel?.rotationYDeg ?? 0)
+    : renderingCatalogGlb
+      ? catalogGlb.entry.rotationYDeg
+      : 0;
 
   useEffect(() => {
-    if (!renderingCustomGlb || !selectedPartId) {
+    if (!renderingAnyGlb || !selectedPartId) {
       setPinAdjustMode(false);
     }
-  }, [renderingCustomGlb, selectedPartId]);
+  }, [renderingAnyGlb, selectedPartId]);
 
   useEffect(() => {
     if (pinAdjustMode && selectedPartId) {
@@ -600,6 +681,20 @@ export function SceneViewport({
     setPinAdjustMode(false);
   }, []);
 
+  const handleCatalogGlbParseError = useCallback(() => {
+    setCatalogGlb((prev) => {
+      if (prev) {
+        catalogGlbBufferCache.delete(prev.entry.path);
+      }
+      return null;
+    });
+    setPinAdjustMode(false);
+  }, []);
+
+  const handleGlbModelReady = useCallback(() => {
+    setGlbReadyNonce((n) => n + 1);
+  }, []);
+
   const handleMoveSelectedPin = useCallback(
     (anchor: NormalizedAnchor) => {
       if (!selectedPartId) return;
@@ -679,7 +774,12 @@ export function SceneViewport({
   const contactShadowColor = isDark
     ? SCENE_PALETTE.contactShadowDark
     : SCENE_PALETTE.contactShadowLight;
-  const contactShadowsKey = `${vehicle.id}-${viewMode}-${vehicle.renderSource ?? 'procedural'}-${vehicle.customModel?.rotationYDeg ?? 0}`;
+  const activeModelSourceKey = renderingCustomGlb
+    ? `custom-${vehicle.customModel?.rotationYDeg ?? 0}`
+    : renderingCatalogGlb && catalogGlb
+      ? `catalog-${catalogGlb.entry.slug}-${catalogGlb.entry.rotationYDeg}`
+      : (vehicle.renderSource ?? 'procedural');
+  const contactShadowsKey = `${vehicle.id}-${viewMode}-${theme}-${activeModelSourceKey}-${glbReadyNonce}`;
 
   const badgeStatusKey =
     inspectedVisual?.effectiveStatus === 'stock' && inspectedVisual.isDueSoon
@@ -776,11 +876,11 @@ export function SceneViewport({
             color={contactShadowColor}
           />
 
-          {renderingCustomGlb && glbBuffer ? (
+          {renderingAnyGlb && activeGlbBuffer ? (
             <CustomGlbCar
               vehicle={vehicle}
-              modelBuffer={glbBuffer}
-              rotationYDeg={vehicle.customModel?.rotationYDeg ?? 0}
+              modelBuffer={activeGlbBuffer}
+              rotationYDeg={activeGlbRotationYDeg}
               viewMode={viewMode}
               selectedPartId={selectedPartId}
               hoveredPartId={hoveredPartId}
@@ -791,7 +891,12 @@ export function SceneViewport({
               onHoverPart={handleHoverPart}
               onUnhoverPart={handleUnhoverPart}
               onMoveSelectedPin={handleMoveSelectedPin}
-              onParseError={handleGlbParseError}
+              onParseError={
+                renderingCustomGlb
+                  ? handleGlbParseError
+                  : handleCatalogGlbParseError
+              }
+              onModelReady={handleGlbModelReady}
             />
           ) : (
             <ProceduralCar
@@ -896,7 +1001,7 @@ export function SceneViewport({
           </button>
         )}
 
-        {renderingCustomGlb && onMovePartAnchor && (
+        {renderingAnyGlb && onMovePartAnchor && (
           <button
             type="button"
             className={`scene-hud-btn ${
@@ -918,7 +1023,7 @@ export function SceneViewport({
       </div>
 
       {/* Top-Right Status / Calibration / Error Notices */}
-      {(glbLoading || glbError || (renderingCustomGlb && pinAdjustMode && selectedPart)) && (
+      {(glbLoading || glbError || (renderingAnyGlb && pinAdjustMode && selectedPart)) && (
         <div className="scene-hud-top-right" aria-live="polite">
           {glbLoading && (
             <div className="scene-hint-pill">Loading cached .GLB model...</div>
@@ -953,7 +1058,7 @@ export function SceneViewport({
             </div>
           )}
 
-          {renderingCustomGlb && pinAdjustMode && selectedPart && (
+          {renderingAnyGlb && pinAdjustMode && selectedPart && (
             <div className="scene-pin-banner" role="status">
               <MapPin size={14} aria-hidden="true" />
               <span>

@@ -1,5 +1,6 @@
 import {
   Component,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -9,7 +10,13 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from 'react';
-import { Grid, OrbitControls } from '@react-three/drei';
+import {
+  ContactShadows,
+  Environment,
+  Grid,
+  Lightformer,
+  OrbitControls,
+} from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import {
   Activity,
@@ -231,6 +238,131 @@ function CameraRig({
     />
   );
 }
+
+function RendererToneMappingSync({ exposure }: { exposure: number }) {
+  const gl = useThree((state) => state.gl);
+
+  useEffect(() => {
+    gl.toneMapping = THREE.AgXToneMapping;
+    gl.toneMappingExposure = exposure;
+  }, [gl, exposure]);
+
+  return null;
+}
+
+/**
+ * 100% offline procedural IBL studio lighting rig built solely from Lightformer
+ * panels (zero remote HDRI presets or CDN fetches). Memoized on `isDark` so
+ * cubemap baking never repeats on hover/selection renders.
+ */
+const StudioEnvironment = memo(function StudioEnvironment({ isDark }: { isDark: boolean }) {
+  return (
+    <Environment
+      key={isDark ? 'studio-env-dark' : 'studio-env-light'}
+      resolution={256}
+      frames={1}
+      environmentIntensity={isDark ? 1.1 : 0.95}
+    >
+      <color
+        attach="background"
+        args={[isDark ? SCENE_PALETTE.envBgDark : SCENE_PALETTE.envBgLight]}
+      />
+      {/* Overhead showroom ceiling softbox strip */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 2.8 : 2.2}
+        color={SCENE_PALETTE.envOverheadSoftbox}
+        position={[0, 7.5, 0]}
+        rotation={[Math.PI / 2, 0, 0]}
+        scale={[3.4, 12, 1]}
+      />
+      {/* Secondary twin ceiling accent strips angled inward for crisp shoulder-line reflections */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 1.8 : 1.4}
+        color={SCENE_PALETTE.envSideStripCool}
+        position={[3.6, 6.2, 0.5]}
+        rotation={[Math.PI / 2, -0.45, 0]}
+        scale={[1.2, 10, 1]}
+      />
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 1.6 : 1.3}
+        color={SCENE_PALETTE.envSideStripWarm}
+        position={[-3.6, 6.2, 0.5]}
+        rotation={[Math.PI / 2, 0.45, 0]}
+        scale={[1.2, 10, 1]}
+      />
+      {/* Left horizontal body-line reflection strip */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 2.4 : 1.8}
+        color={SCENE_PALETTE.envSideStripCool}
+        position={[9, 2.1, 0]}
+        rotation={[0, -Math.PI / 2, 0]}
+        scale={[13, 1.45, 1]}
+      />
+      {/* Right horizontal body-line reflection strip */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 2.1 : 1.6}
+        color={SCENE_PALETTE.envSideStripWarm}
+        position={[-9, 2.1, 0]}
+        rotation={[0, Math.PI / 2, 0]}
+        scale={[13, 1.45, 1]}
+      />
+      {/* Front soft rim reflection panel */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 1.9 : 1.5}
+        color={SCENE_PALETTE.envFrontRim}
+        position={[0, 3.2, 9.5]}
+        rotation={[0, Math.PI, 0]}
+        scale={[8, 2.8, 1]}
+      />
+      {/* Subtle cool rear silhouette rim panel */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 1.6 : 1.1}
+        color={SCENE_PALETTE.envRearAccent}
+        position={[0, 2.8, -9.5]}
+        rotation={[0, 0, 0]}
+        scale={[7.5, 2.2, 1]}
+      />
+      {/* Subtle showroom floor bounce */}
+      <Lightformer
+        form="rect"
+        intensity={isDark ? 0.65 : 0.85}
+        color={isDark ? SCENE_PALETTE.envGroundBounceDark : SCENE_PALETTE.envGroundBounceLight}
+        position={[0, -4, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        scale={[20, 20, 1]}
+      />
+    </Environment>
+  );
+});
+
+const StudioContactShadows = memo(function StudioContactShadows({
+  opacity,
+  scale,
+  color,
+}: {
+  opacity: number;
+  scale: number;
+  color: string;
+}) {
+  return (
+    <ContactShadows
+      position={[0, 0.002, 0]}
+      opacity={opacity}
+      scale={scale}
+      blur={2.0}
+      far={2.8}
+      frames={1}
+      color={color}
+    />
+  );
+});
 
 function formatStatusLabel(status: string, isDueSoon: boolean): string {
   if (status === 'stock' && isDueSoon) return 'Due Soon';
@@ -537,12 +669,17 @@ export function SceneViewport({
   }
 
   const isDark = theme === 'dark';
+  const toneMappingExposure = isDark ? 1.18 : 1.05;
   const canvasBg = isDark ? SCENE_PALETTE.canvasBgDark : SCENE_PALETTE.canvasBgLight;
   const floorColor = isDark ? SCENE_PALETTE.floorDark : SCENE_PALETTE.floorLight;
   const gridCell = isDark ? SCENE_PALETTE.gridCellDark : SCENE_PALETTE.gridCellLight;
   const gridSection = isDark ? SCENE_PALETTE.gridSectionDark : SCENE_PALETTE.gridSectionLight;
   const hemiSky = isDark ? SCENE_PALETTE.hemiSkyDark : SCENE_PALETTE.hemiSkyLight;
   const hemiGround = isDark ? SCENE_PALETTE.hemiGroundDark : SCENE_PALETTE.hemiGroundLight;
+  const contactShadowColor = isDark
+    ? SCENE_PALETTE.contactShadowDark
+    : SCENE_PALETTE.contactShadowLight;
+  const contactShadowsKey = `${vehicle.id}-${viewMode}-${vehicle.renderSource ?? 'procedural'}-${vehicle.customModel?.rotationYDeg ?? 0}`;
 
   const badgeStatusKey =
     inspectedVisual?.effectiveStatus === 'stock' && inspectedVisual.isDueSoon
@@ -561,7 +698,12 @@ export function SceneViewport({
             near: 0.1,
             far: 120,
           }}
-          gl={{ antialias: true, powerPreference: 'high-performance' }}
+          gl={{
+            antialias: true,
+            powerPreference: 'high-performance',
+            toneMapping: THREE.AgXToneMapping,
+            toneMappingExposure,
+          }}
           onPointerMissed={() => {
             if (!pinAdjustMode) {
               onSelectPart(null);
@@ -569,13 +711,17 @@ export function SceneViewport({
           }}
         >
           <color attach="background" args={[canvasBg]} />
+          <RendererToneMappingSync exposure={toneMappingExposure} />
 
-          {/* Studio 3-point + hemisphere lighting */}
-          <ambientLight intensity={isDark ? 0.55 : 0.75} />
-          <hemisphereLight args={[hemiSky, hemiGround, isDark ? 0.55 : 0.7]} />
+          {/* Offline procedural studio IBL reflections */}
+          <StudioEnvironment isDark={isDark} />
+
+          {/* Tuned studio 3-point + hemisphere lighting for clear dark-paint silhouette separation */}
+          <ambientLight intensity={isDark ? 0.32 : 0.48} />
+          <hemisphereLight args={[hemiSky, hemiGround, isDark ? 0.45 : 0.6]} />
           <directionalLight
             position={[5.5, 8.5, 6.5]}
-            intensity={isDark ? 1.55 : 1.75}
+            intensity={isDark ? 1.65 : 1.8}
             color={SCENE_PALETTE.lightKey}
             castShadow
             shadow-mapSize-width={1024}
@@ -586,22 +732,29 @@ export function SceneViewport({
             shadow-camera-right={5}
             shadow-camera-top={5}
             shadow-camera-bottom={-5}
+            shadow-bias={-0.0004}
+            shadow-normalBias={0.02}
           />
           <directionalLight
             position={[-6, 4.5, -3.5]}
-            intensity={0.65}
+            intensity={isDark ? 0.85 : 0.65}
             color={SCENE_PALETTE.lightFill}
           />
           <directionalLight
-            position={[0, 2.2, -7.5]}
-            intensity={isDark ? 0.75 : 0.4}
+            position={[0, 3.0, -7.5]}
+            intensity={isDark ? 1.1 : 0.5}
             color={SCENE_PALETTE.lightRim}
           />
 
-          {/* Matte studio contact plane + infinite fading diagnostic grid */}
+          {/* Matte showroom contact plane, diagnostic grid & baked soft contact shadows */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.004, 0]} receiveShadow>
             <planeGeometry args={[36, 36]} />
-            <meshStandardMaterial color={floorColor} roughness={0.94} metalness={0.06} />
+            <meshStandardMaterial
+              color={floorColor}
+              roughness={0.88}
+              metalness={0.12}
+              envMapIntensity={isDark ? 0.45 : 0.3}
+            />
           </mesh>
           <Grid
             position={[0, 0.001, 0]}
@@ -615,6 +768,12 @@ export function SceneViewport({
             fadeDistance={18}
             fadeStrength={1.6}
             infiniteGrid
+          />
+          <StudioContactShadows
+            key={contactShadowsKey}
+            opacity={isDark ? 0.62 : 0.42}
+            scale={Math.max(10, vehicle.dimensions.lengthM * 2.4)}
+            color={contactShadowColor}
           />
 
           {renderingCustomGlb && glbBuffer ? (

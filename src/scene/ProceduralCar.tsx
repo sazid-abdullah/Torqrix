@@ -1,8 +1,13 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Edges } from '@react-three/drei';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Vehicle, VehiclePart, ViewMode } from '../types/vehicle';
+import {
+  buildSculptedBodyGeometries,
+  computeSculptedCarMetrics,
+  disposeSculptedBodyGeometries,
+} from './carBodyGeometry';
 import {
   ARCHETYPE_PROPORTIONS,
   SCENE_PALETTE,
@@ -29,6 +34,9 @@ interface MaterialSpec {
   emissiveIntensity: number;
   metalness: number;
   roughness: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  envMapIntensity?: number;
   transparent?: boolean;
   opacity?: number;
   depthWrite?: boolean;
@@ -121,6 +129,8 @@ interface WheelAssemblyProps {
   events: Record<string, unknown>;
 }
 
+const SPOKE_INDICES = [0, 1, 2, 3, 4] as const;
+
 function WheelAssembly({
   meshKey,
   position,
@@ -131,24 +141,32 @@ function WheelAssembly({
   visual,
   events,
 }: WheelAssemblyProps) {
-  const rimRadius = radius * 0.62;
-  const sideOffset = (isLeft ? 1 : -1) * (width * 0.44);
+  const sideSign = isLeft ? 1 : -1;
+  const rimRadius = radius * 0.66;
+  const shoulderTube = Math.min(width * 0.21, radius * 0.145);
+  const treadWidth = Math.max(0.08, width - shoulderTube * 1.4);
+  const sidewallMajorR = Math.max(rimRadius + 0.015, radius - shoulderTube);
+  const sidewallOffset = width * 0.5 - shoulderTube;
+  const rimFaceX = sideSign * (width * 0.43);
+  const hubFaceX = sideSign * (width * 0.455);
+
   const tireColor = visual?.tintHex ?? SCENE_PALETTE.tireRubber;
+  const sidewallColor = visual?.tintHex ?? SCENE_PALETTE.tireSidewall;
   const rimColor = visual?.tintHex ?? SCENE_PALETTE.alloyRim;
   const emissive = visual?.emissiveHex ?? SCENE_PALETTE.emissiveNone;
   const emissiveIntensity = visual?.emissiveIntensity ?? 0;
 
   return (
     <group name={meshKey} position={position} {...events}>
-      {/* Tire carcass */}
+      {/* Main tire tread carcass */}
       <mesh rotation={[0, 0, Math.PI / 2]} castShadow={!isXray} receiveShadow={!isXray}>
-        <cylinderGeometry args={[radius, radius, width, 28]} />
+        <cylinderGeometry args={[radius, radius, treadWidth, 36]} />
         <meshStandardMaterial
           color={isXray ? SCENE_PALETTE.xrayGhostShell : tireColor}
           emissive={emissive}
           emissiveIntensity={emissiveIntensity}
-          roughness={0.85}
-          metalness={0.08}
+          roughness={0.86}
+          metalness={0.06}
           transparent={isXray}
           opacity={isXray ? 0.16 : 1}
           depthWrite={!isXray}
@@ -156,48 +174,131 @@ function WheelAssembly({
         {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={22} />}
       </mesh>
 
-      {/* Alloy rim barrel */}
-      <mesh rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[rimRadius, rimRadius, width + 0.012, 20]} />
-        <meshStandardMaterial
-          color={isXray ? SCENE_PALETTE.xrayGhostShell : rimColor}
-          emissive={emissive}
-          emissiveIntensity={emissiveIntensity * 0.7}
-          metalness={0.78}
-          roughness={0.28}
-          transparent={isXray}
-          opacity={isXray ? 0.2 : 1}
-          depthWrite={!isXray}
-        />
-      </mesh>
-
-      {/* Spokes on outboard wheel face */}
+      {/* Sculpted rubber sidewall shoulder rings (outboard & inboard) */}
       {!isXray &&
-        [0, 1, 2, 3, 4].map((idx) => (
+        [-1, 1].map((faceSide) => (
           <mesh
-            key={idx}
-            position={[sideOffset, 0, 0]}
-            rotation={[(idx * Math.PI) / 5, 0, 0]}
+            key={`sidewall-${faceSide}`}
+            position={[faceSide * sidewallOffset, 0, 0]}
+            rotation={[0, Math.PI / 2, 0]}
+            castShadow
+            receiveShadow
           >
-            <boxGeometry args={[0.025, rimRadius * 1.72, radius * 0.13]} />
+            <torusGeometry args={[sidewallMajorR, shoulderTube, 14, 36]} />
             <meshStandardMaterial
-              color={SCENE_PALETTE.chromeLight}
-              metalness={0.85}
-              roughness={0.22}
+              color={sidewallColor}
+              emissive={emissive}
+              emissiveIntensity={emissiveIntensity * 0.8}
+              roughness={0.78}
+              metalness={0.08}
             />
           </mesh>
         ))}
 
-      {/* Center lug cap */}
+      {/* Recessed dark inner rim / brake barrel for genuine wheel depth */}
+      <mesh
+        position={[-sideSign * (width * 0.06), 0, 0]}
+        rotation={[0, 0, Math.PI / 2]}
+      >
+        <cylinderGeometry args={[rimRadius * 0.96, rimRadius * 0.96, width * 0.78, 28]} />
+        <meshStandardMaterial
+          color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.rimInnerBarrel}
+          emissive={emissive}
+          emissiveIntensity={emissiveIntensity * 0.4}
+          metalness={0.55}
+          roughness={0.52}
+          transparent={isXray}
+          opacity={isXray ? 0.18 : 1}
+          depthWrite={!isXray}
+        />
+      </mesh>
+
+      {/* Machined outer metallic rim lip */}
       {!isXray && (
-        <mesh position={[sideOffset + (isLeft ? 0.012 : -0.012), 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-          <cylinderGeometry args={[rimRadius * 0.24, rimRadius * 0.24, 0.02, 16]} />
-          <meshStandardMaterial
-            color={SCENE_PALETTE.trimDark}
-            metalness={0.6}
-            roughness={0.35}
+        <mesh position={[rimFaceX, 0, 0]} rotation={[0, Math.PI / 2, 0]}>
+          <torusGeometry args={[rimRadius, 0.015, 12, 32]} />
+          <meshPhysicalMaterial
+            color={visual?.tintHex ?? SCENE_PALETTE.chromeLight}
+            emissive={emissive}
+            emissiveIntensity={emissiveIntensity * 0.65}
+            metalness={0.9}
+            roughness={0.16}
+            clearcoat={0.75}
+            clearcoatRoughness={0.12}
+            envMapIntensity={1.45}
           />
         </mesh>
+      )}
+
+      {/* Twin-5 (10-spoke) sculpted alloy face radiating from hub to rim lip */}
+      {!isXray &&
+        SPOKE_INDICES.map((idx) => {
+          const baseAngle = (idx * Math.PI * 2) / 5;
+          return (
+            <group key={`spoke-pair-${idx}`} position={[rimFaceX - sideSign * 0.012, 0, 0]}>
+              {[-0.14, 0.14].map((splay, pairIdx) => {
+                const angle = baseAngle + splay;
+                const midR = rimRadius * 0.54;
+                return (
+                  <mesh
+                    key={pairIdx}
+                    position={[0, Math.cos(angle) * midR, Math.sin(angle) * midR]}
+                    rotation={[angle, 0, 0]}
+                  >
+                    <boxGeometry args={[0.022, rimRadius * 0.84, radius * 0.068]} />
+                    <meshPhysicalMaterial
+                      color={rimColor}
+                      emissive={emissive}
+                      emissiveIntensity={emissiveIntensity * 0.7}
+                      metalness={0.88}
+                      roughness={0.18}
+                      clearcoat={0.65}
+                      clearcoatRoughness={0.14}
+                      envMapIntensity={1.4}
+                    />
+                  </mesh>
+                );
+              })}
+            </group>
+          );
+        })}
+
+      {/* Recessed center hub & metallic lug ring */}
+      {!isXray && (
+        <group position={[hubFaceX - sideSign * 0.014, 0, 0]}>
+          <mesh rotation={[0, 0, Math.PI / 2]}>
+            <cylinderGeometry args={[rimRadius * 0.25, rimRadius * 0.28, 0.026, 20]} />
+            <meshPhysicalMaterial
+              color={SCENE_PALETTE.trimDark}
+              metalness={0.72}
+              roughness={0.28}
+              clearcoat={0.5}
+              envMapIntensity={1.1}
+            />
+          </mesh>
+          {SPOKE_INDICES.map((idx) => {
+            const lugAngle = (idx * Math.PI * 2) / 5;
+            const lugR = rimRadius * 0.15;
+            return (
+              <mesh
+                key={`lug-${idx}`}
+                position={[
+                  sideSign * 0.012,
+                  Math.cos(lugAngle) * lugR,
+                  Math.sin(lugAngle) * lugR,
+                ]}
+                rotation={[0, 0, Math.PI / 2]}
+              >
+                <cylinderGeometry args={[0.009, 0.009, 0.012, 8]} />
+                <meshStandardMaterial
+                  color={SCENE_PALETTE.chromeLight}
+                  metalness={0.92}
+                  roughness={0.18}
+                />
+              </mesh>
+            );
+          })}
+        </group>
       )}
     </group>
   );
@@ -216,6 +317,38 @@ export function ProceduralCar({
 }: ProceduralCarProps) {
   const { dimensions, archetype, paintColor, odometerKm, parts } = vehicle;
   const props = ARCHETYPE_PROPORTIONS[archetype];
+
+  const sculpted = useMemo(
+    () => buildSculptedBodyGeometries(archetype, dimensions),
+    [
+      archetype,
+      dimensions.lengthM,
+      dimensions.widthM,
+      dimensions.heightM,
+      dimensions.wheelbaseM,
+      dimensions.wheelRadiusM,
+      dimensions.groundClearanceM,
+    ],
+  );
+
+  useEffect(() => {
+    return () => {
+      disposeSculptedBodyGeometries(sculpted);
+    };
+  }, [sculpted]);
+
+  const metrics = useMemo(
+    () => computeSculptedCarMetrics(archetype, dimensions),
+    [
+      archetype,
+      dimensions.lengthM,
+      dimensions.widthM,
+      dimensions.heightM,
+      dimensions.wheelbaseM,
+      dimensions.wheelRadiusM,
+      dimensions.groundClearanceM,
+    ],
+  );
 
   const partByMeshKey = useMemo(() => {
     const map = new Map<string, VehiclePart>();
@@ -246,51 +379,61 @@ export function ProceduralCar({
   const isInterior = viewMode === 'interior';
   const isXray = viewMode === 'xray';
 
-  // Core metric dimensions (world meters: +Z front, +Y up, +X left)
-  const L = dimensions.lengthM;
-  const W = dimensions.widthM;
-  const H = dimensions.heightM;
-  const halfL = L / 2;
-  const halfW = W / 2;
-  const gc = dimensions.groundClearanceM;
-  const wr = dimensions.wheelRadiusM;
-  const wheelWidth = Math.min(0.27, W * 0.145);
-  const wheelTrackX = halfW - wheelWidth * 0.44;
-  const halfWB = Math.min(dimensions.wheelbaseM / 2, halfL * 0.68);
-  const zFrontAxle = halfWB;
-  const zRearAxle = -halfWB;
-
-  const beltY = gc + (H - gc) * props.beltRatio;
-  const lowerBodyH = Math.max(0.28, beltY - gc);
-  const lowerCenterY = gc + lowerBodyH / 2;
-  const hoodY = beltY - props.hoodDropM;
-  const roofY = H - 0.035;
-  const greenhouseH = Math.max(0.32, roofY - beltY);
-
-  const windshieldBaseZ = halfL * props.windshieldBaseZRatio;
-  const roofFrontZ = halfL * props.roofFrontZRatio;
-  const roofRearZ = halfL * props.roofRearZRatio;
-  const cabinRearZ = halfL * props.cabinRearZRatio;
-  const cabinW = W * props.cabinWidthRatio;
-  const bodyW = W * 0.94;
-  const halfBodyW = bodyW / 2;
-
-  const hoodFrontZ = halfL * 0.92;
-  const hoodLength = Math.max(0.5, hoodFrontZ - windshieldBaseZ);
-  const hoodCenterZ = (hoodFrontZ + windshieldBaseZ) / 2;
+  const {
+    W,
+    halfL,
+    halfW,
+    gc,
+    wr,
+    wheelWidth,
+    wheelTrackX,
+    innerWheelWellX,
+    zFrontAxle,
+    zRearAxle,
+    archInnerRadius,
+    archHalfSpan,
+    bodyW,
+    halfBodyW,
+    cabinW,
+    roofW,
+    beltY,
+    hoodY,
+    hoodFrontY,
+    roofY,
+    greenhouseH,
+    lowerBodyH,
+    windshieldBaseZ,
+    roofFrontZ,
+    roofRearZ,
+    cabinRearZ,
+    noseFrontZ,
+    tailRearZ,
+    hoodLength,
+    hoodCenterZ,
+    hoodSlopeX,
+    pickupBedFloorY,
+    cabinFloorY,
+  } = metrics;
 
   const roofLength = Math.max(0.55, roofFrontZ - roofRearZ);
   const roofCenterZ = (roofFrontZ + roofRearZ) / 2;
 
-  // Windshield plane geometry calculations
+  // Tumblehome angle for side glass & greenhouse pillars flush with sculpted upperCabinGeo
+  const tumblehomeInset = (cabinW - roofW) / 2;
+  const tumblehomeTilt = Math.atan2(tumblehomeInset, Math.max(0.18, greenhouseH));
+  const midCabinHalfW = (cabinW + roofW) / 4;
+
+  // Windshield plane geometry calculations (offset cleanly along outward normal)
   const wsDz = windshieldBaseZ - roofFrontZ;
   const wsDy = roofY - beltY;
   const wsLength = Math.hypot(wsDz, wsDy);
   const wsTiltX = -Math.atan2(wsDz, wsDy);
+  const wsNormalY = wsDz / wsLength;
+  const wsNormalZ = wsDy / wsLength;
   const wsCenterZ = (windshieldBaseZ + roofFrontZ) / 2;
   const wsCenterY = (beltY + roofY) / 2;
 
-  // Rear window / tailgate glass geometry calculations
+  // Rear window / C-D pillar geometry calculations
   const rwDz = roofRearZ - cabinRearZ;
   const rwDy = roofY - beltY;
   const rwLength = Math.hypot(rwDz, rwDy);
@@ -298,46 +441,49 @@ export function ProceduralCar({
   const rwCenterZ = (roofRearZ + cabinRearZ) / 2;
   const rwCenterY = (beltY + roofY) / 2;
 
-  // Door bounds along Z (crew-cab pickups split strictly within the cab ahead of cabinRearZ)
-  const frontDoorFrontZ = windshieldBaseZ + 0.02;
-  const crewCabRearLimitZ = cabinRearZ + 0.02;
-  const doorSeamGap = 0.03;
-  const crewCabUsableSpan = Math.max(
-    0.04,
-    frontDoorFrontZ - crewCabRearLimitZ - doorSeamGap,
-  );
+  // Door bounds strictly between front & rear sculpted wheel arches so doors never clip arches
+  const doorSeamGap = 0.028;
+  const frontArchClearZ = zFrontAxle - archHalfSpan - 0.035;
+  const rearArchClearZ = zRearAxle + archHalfSpan + 0.035;
+  const frontDoorFrontZ = Math.min(windshieldBaseZ + 0.02, frontArchClearZ);
+  const crewCabRearLimitZ = Math.max(cabinRearZ + 0.03, rearArchClearZ);
+  const doorRearLimitZ = props.hasOpenBed
+    ? crewCabRearLimitZ
+    : Math.max(cabinRearZ + 0.04, rearArchClearZ);
+  const usableDoorSpan = Math.max(0.5, frontDoorFrontZ - doorRearLimitZ - doorSeamGap);
 
-  const frontDoorRearZ = props.isTwoDoor
-    ? Math.max(cabinRearZ + 0.25, -halfL * 0.26)
-    : props.hasOpenBed
-      ? frontDoorFrontZ - crewCabUsableSpan * 0.54
-      : Math.max(-0.08 * halfL, (windshieldBaseZ + cabinRearZ) * 0.42);
-  const frontDoorLen = props.hasOpenBed
-    ? frontDoorFrontZ - frontDoorRearZ
-    : Math.max(0.52, frontDoorFrontZ - frontDoorRearZ);
+  const frontDoorRatio = props.isTwoDoor ? 0.62 : props.hasOpenBed ? 0.54 : 0.53;
+  const frontDoorLen = Math.max(0.32, usableDoorSpan * frontDoorRatio);
+  const frontDoorRearZ = frontDoorFrontZ - frontDoorLen;
   const frontDoorCenterZ = (frontDoorFrontZ + frontDoorRearZ) / 2;
 
   const rearDoorFrontZ = frontDoorRearZ - doorSeamGap;
-  const rearDoorRearZ = props.hasOpenBed
-    ? crewCabRearLimitZ
-    : Math.max(-halfL * 0.78, cabinRearZ - 0.06);
-  const rearDoorLen = props.hasOpenBed
-    ? rearDoorFrontZ - rearDoorRearZ
-    : Math.max(0.45, rearDoorFrontZ - rearDoorRearZ);
+  const rearDoorRearZ = doorRearLimitZ;
+  const rearDoorLen = Math.max(0.28, rearDoorFrontZ - rearDoorRearZ);
   const rearDoorCenterZ = (rearDoorFrontZ + rearDoorRearZ) / 2;
 
-  // Trunk / pickup bed Z bounds
-  const rearDeckFrontZ = cabinRearZ;
-  const rearDeckRearZ = -halfL * 0.92;
-  const rearDeckLen = Math.max(0.24, rearDeckFrontZ - rearDeckRearZ);
-  const rearDeckCenterZ = (rearDeckFrontZ + rearDeckRearZ) / 2;
+  // Door panel vertical bounds (cleanly between rocker cladding and beltline shoulder bevel)
+  const doorBottomY = gc + (archetype === 'suv' || archetype === 'pickup' ? 0.115 : 0.095);
+  const doorTopY = beltY - 0.048;
+  const doorPanelH = Math.max(0.22, doorTopY - doorBottomY);
+  const doorPanelCenterY = doorBottomY + doorPanelH / 2;
 
-  // Cabin interior anchor basis
-  const cabinFloorY = gc + 0.08;
-  const dashZ = windshieldBaseZ - 0.08;
-  const dashY = beltY - 0.08;
+  // Flush front & rear fascia reference planes matched to each archetype's sculpted nose/tail taper
+  const isSlopedNose = archetype === 'coupe' || archetype === 'sedan' || archetype === 'hatchback';
+  const frontFasciaZ = noseFrontZ - (archetype === 'coupe' ? 0.022 : isSlopedNose ? 0.012 : 0.004);
+  const rearFasciaZ = tailRearZ + (archetype === 'coupe' ? 0.018 : 0.008);
+
+  // Pickup bed liner dimensions
+  const bedLinerFrontZ = cabinRearZ - 0.04;
+  const bedLinerRearZ = tailRearZ + 0.12;
+  const bedLinerLen = Math.max(0.35, bedLinerFrontZ - bedLinerRearZ);
+  const bedLinerCenterZ = (bedLinerFrontZ + bedLinerRearZ) / 2;
+
+  // Cabin interior anchor basis (cleanly inside open sculpted cockpit tub)
+  const dashZ = windshieldBaseZ - 0.09;
+  const dashY = beltY - 0.11;
   const frontSeatZ = props.hasOpenBed
-    ? frontDoorCenterZ - 0.22
+    ? frontDoorCenterZ - 0.18
     : frontDoorCenterZ - 0.08;
   const rearSeatZ = Math.max(cabinRearZ + 0.28, rearDoorCenterZ - 0.04);
 
@@ -373,8 +519,9 @@ export function ProceduralCar({
   function bodyMat(
     meshKey: string,
     baseColor: string = paintColor,
-    metalness = 0.55,
+    metalness = 0.42,
     roughness = 0.28,
+    clearcoat = 1,
   ): MaterialSpec {
     const { visual } = getPartAndVisual(meshKey);
     if (isXray) {
@@ -384,6 +531,8 @@ export function ProceduralCar({
         emissiveIntensity: visual?.emissiveIntensity ?? 0,
         metalness: 0.15,
         roughness: 0.4,
+        clearcoat: 0,
+        envMapIntensity: 0.6,
         transparent: true,
         opacity: 0.16,
         depthWrite: false,
@@ -395,6 +544,9 @@ export function ProceduralCar({
       emissiveIntensity: visual?.emissiveIntensity ?? 0,
       metalness,
       roughness,
+      clearcoat,
+      clearcoatRoughness: clearcoat > 0.5 ? 0.12 : 0.45,
+      envMapIntensity: clearcoat > 0.5 ? 1.25 : 0.85,
     };
   }
 
@@ -440,185 +592,236 @@ export function ProceduralCar({
     { meshKey: 'wheel_rr', pos: [-wheelTrackX, wr, zRearAxle], isLeft: false },
   ];
 
-  // Structural shell material (non-part chassis skin, pillars, trunk deck, bed walls)
+  // Automotive clearcoat physical material for sculpted chassis & painted pillars
   const shellMaterialProps = isXray
     ? {
         color: SCENE_PALETTE.xrayGhostShell,
         metalness: 0.15,
-        roughness: 0.45,
+        roughness: 0.42,
+        clearcoat: 0,
+        envMapIntensity: 0.55,
         transparent: true,
         opacity: 0.16,
         depthWrite: false,
       }
     : {
         color: paintColor,
-        metalness: 0.55,
+        metalness: 0.42,
         roughness: 0.28,
+        clearcoat: 1,
+        clearcoatRoughness: 0.12,
+        envMapIntensity: 1.25,
       };
 
   const brakeVisual = getPartAndVisual('ext_brakes').visual;
   const headlightVisual = getPartAndVisual('ext_headlights').visual;
   const taillightVisual = getPartAndVisual('ext_taillights').visual;
+  const windshieldVisual = getPartAndVisual('ext_windshield').visual;
 
   return (
     <group name="torqrix_vehicle_root">
       {/* ═══════════════════════════════════════════════════════════════════
-          STRUCTURAL CHASSIS & ARCHETYPE BODY SHELL
+          SCULPTED CONTINUOUS ARCHETYPE BODY SHELL & WHEEL-ARCH CLADDING
       ═══════════════════════════════════════════════════════════════════ */}
       <group name="structural_chassis">
-        {/* Flat underbody floor pan */}
+        {/* Continuous beveled lower body with semicircular front & rear wheel arches */}
         <mesh
-          position={[0, gc + 0.04, 0]}
+          geometry={sculpted.lowerBodyGeo}
           castShadow={!isXray}
-          receiveShadow
+          receiveShadow={!isXray}
         >
-          <boxGeometry args={[bodyW * 0.86, 0.08, L * 0.88]} />
-          <meshStandardMaterial
-            color={SCENE_PALETTE.trimDark}
-            roughness={0.85}
-            metalness={0.25}
-            transparent={isXray}
-            opacity={isXray ? 0.18 : 1}
-            depthWrite={!isXray}
-          />
+          <meshPhysicalMaterial {...shellMaterialProps} />
+          {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={22} />}
         </mesh>
 
-        {/* Front engine-bay side fenders (L & R) */}
-        {[-1, 1].map((side) => (
+        {/* Wheel-arch flare rings & lower rocker sill cladding */}
+        <mesh
+          geometry={sculpted.fenderArchTrimGeo}
+          castShadow={!isXray}
+          receiveShadow={!isXray}
+        >
+          <meshPhysicalMaterial
+            color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.claddingDark}
+            roughness={isXray ? 0.45 : 0.62}
+            metalness={isXray ? 0.15 : 0.18}
+            clearcoat={isXray ? 0 : 0.12}
+            clearcoatRoughness={0.45}
+            envMapIntensity={isXray ? 0.5 : 0.85}
+            transparent={isXray}
+            opacity={isXray ? 0.16 : 1}
+            depthWrite={!isXray}
+          />
+          {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={24} />}
+        </mesh>
+
+        {/* Curved dark matte wheel-well splash liners & inboard wheel-well bulkheads */}
+        {!isXray &&
+          (() => {
+            const wellInnerX = innerWheelWellX;
+            const wellOuterX = Math.max(wellInnerX + 0.08, halfBodyW - 0.055);
+            const wellDepth = wellOuterX - wellInnerX;
+            const wellMidX = wellInnerX + wellDepth / 2;
+            const linerRadius = Math.max(wr + 0.014, archInnerRadius - 0.005);
+            const sillFloorY = gc + 0.015;
+            const sillDelta = Math.max(
+              -0.35,
+              Math.min(0.82, (wr - sillFloorY) / linerRadius),
+            );
+            const archWrapBeta = Math.asin(sillDelta);
+            const thetaStart = -archWrapBeta;
+            const thetaLength = Math.PI + archWrapBeta * 2;
+            const lowerBandH = Math.max(0, wr - sillFloorY);
+            const lowerBandChord = linerRadius * Math.cos(archWrapBeta) * 2;
+
+            return wheelConfigs.map((cfg) => {
+              const side = cfg.isLeft ? 1 : -1;
+              return (
+                <group
+                  key={`wheel-well-tub-${cfg.meshKey}`}
+                  position={[0, 0, cfg.pos[2]]}
+                >
+                  {/* Curved upper semicircular wheel-arch splash barrel */}
+                  <mesh
+                    position={[side * wellMidX, wr, 0]}
+                    rotation={[0, 0, Math.PI / 2]}
+                  >
+                    <cylinderGeometry
+                      args={[
+                        linerRadius,
+                        linerRadius,
+                        wellDepth,
+                        24,
+                        1,
+                        true,
+                        thetaStart,
+                        thetaLength,
+                      ]}
+                    />
+                    <meshStandardMaterial
+                      color={SCENE_PALETTE.wheelWellLiner}
+                      roughness={0.94}
+                      metalness={0.04}
+                      side={THREE.DoubleSide}
+                    />
+                  </mesh>
+                  {/* Inboard vertical semicircular bulkhead preventing cross-well light bleed */}
+                  <mesh
+                    position={[side * (wellInnerX + 0.004), wr, 0]}
+                    rotation={[0, Math.PI / 2, 0]}
+                  >
+                    <circleGeometry args={[linerRadius, 24, 0, Math.PI]} />
+                    <meshStandardMaterial
+                      color={SCENE_PALETTE.wheelWellLiner}
+                      roughness={0.94}
+                      metalness={0.04}
+                      side={THREE.DoubleSide}
+                    />
+                  </mesh>
+                  {/* Lower inboard chord seal between wheel hub and sill plane */}
+                  {lowerBandH > 0.008 && (
+                    <mesh
+                      position={[
+                        side * (wellInnerX + 0.004),
+                        sillFloorY + lowerBandH / 2,
+                        0,
+                      ]}
+                    >
+                      <boxGeometry args={[0.01, lowerBandH, lowerBandChord]} />
+                      <meshStandardMaterial
+                        color={SCENE_PALETTE.wheelWellLiner}
+                        roughness={0.94}
+                        metalness={0.04}
+                      />
+                    </mesh>
+                  )}
+                </group>
+              );
+            });
+          })()}
+
+        {/* Recessed dark cargo bed liner for pickup trucks */}
+        {props.hasOpenBed && !isXray && (
           <mesh
-            key={`fender-front-${side}`}
-            position={[side * (halfBodyW - 0.06), lowerCenterY - 0.02, hoodCenterZ]}
-            castShadow={!isXray}
-            receiveShadow={!isXray}
+            position={[0, pickupBedFloorY + 0.008, bedLinerCenterZ]}
+            receiveShadow
           >
-            <boxGeometry args={[0.12, lowerBodyH * 0.88, hoodLength]} />
-            <meshStandardMaterial {...shellMaterialProps} />
-            {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
+            <boxGeometry args={[Math.max(0.6, bodyW - 0.32), 0.018, bedLinerLen]} />
+            <meshStandardMaterial
+              color={SCENE_PALETTE.bedLinerDark}
+              roughness={0.88}
+              metalness={0.12}
+            />
           </mesh>
-        ))}
-
-        {/* Rear quarter fenders / pickup bed side walls */}
-        {props.hasOpenBed ? (
-          <group name="pickup_open_bed">
-            {/* Raised cargo bed floor */}
-            <mesh
-              position={[0, gc + 0.22, rearDeckCenterZ]}
-              castShadow={!isXray}
-              receiveShadow
-            >
-              <boxGeometry args={[bodyW * 0.9, 0.08, rearDeckLen]} />
-              <meshStandardMaterial
-                color={SCENE_PALETTE.trimDark}
-                roughness={0.82}
-                metalness={0.2}
-                transparent={isXray}
-                opacity={isXray ? 0.16 : 1}
-                depthWrite={!isXray}
-              />
-              {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-            </mesh>
-            {/* Bed left & right inner/top rail walls */}
-            {[-1, 1].map((side) => (
-              <mesh
-                key={`bed-wall-${side}`}
-                position={[side * (halfBodyW - 0.055), beltY - 0.18, rearDeckCenterZ]}
-                castShadow={!isXray}
-              >
-                <boxGeometry args={[0.11, Math.max(0.34, beltY - (gc + 0.2)), rearDeckLen]} />
-                <meshStandardMaterial {...shellMaterialProps} />
-                {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-              </mesh>
-            ))}
-            {/* Pickup rear tailgate panel */}
-            <mesh
-              position={[0, beltY - 0.2, rearDeckRearZ + 0.04]}
-              castShadow={!isXray}
-            >
-              <boxGeometry args={[bodyW * 0.96, Math.max(0.36, beltY - (gc + 0.2)), 0.09]} />
-              <meshStandardMaterial {...shellMaterialProps} />
-              {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-            </mesh>
-          </group>
-        ) : (
-          <group name="rear_quarter_and_deck">
-            {/* Rear quarter flanks (L & R) */}
-            {[-1, 1].map((side) => (
-              <mesh
-                key={`fender-rear-${side}`}
-                position={[side * (halfBodyW - 0.06), lowerCenterY, rearDeckCenterZ]}
-                castShadow={!isXray}
-              >
-                <boxGeometry args={[0.12, lowerBodyH * 0.92, Math.max(0.32, rearDeckLen)]} />
-                <meshStandardMaterial {...shellMaterialProps} />
-                {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-              </mesh>
-            ))}
-
-            {/* Rear trunk deck (sedan / coupe) or rear cargo sill */}
-            {props.hasTrunkDeck && (
-              <mesh
-                position={[0, beltY - 0.04, rearDeckCenterZ]}
-                castShadow={!isXray}
-              >
-                <boxGeometry args={[bodyW * 0.9, 0.12, rearDeckLen]} />
-                <meshStandardMaterial {...shellMaterialProps} />
-                {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-              </mesh>
-            )}
-
-            {/* Rear deck vertical trunk fascia */}
-            <mesh
-              position={[0, lowerCenterY, rearDeckRearZ + 0.04]}
-              castShadow={!isXray}
-            >
-              <boxGeometry args={[bodyW * 0.94, lowerBodyH * 0.88, 0.09]} />
-              <meshStandardMaterial {...shellMaterialProps} />
-              {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-            </mesh>
-          </group>
         )}
 
-        {/* Greenhouse pillars & rear glass — hidden during interior cutaway for unobstructed cabin */}
+        {/* Sculpted beveled greenhouse canopy & structural pillars (hidden in interior cutaway) */}
         {!isInterior && (
           <group name="greenhouse_structure">
-            {/* Rear window / hatchback tailgate glass */}
             <mesh
-              position={[0, rwCenterY, rwCenterZ]}
-              rotation={[rwTiltX, 0, 0]}
+              geometry={sculpted.upperCabinGeo}
+              castShadow={!isXray}
+              receiveShadow={!isXray}
             >
-              <boxGeometry args={[cabinW * 0.9, rwLength, 0.03]} />
-              <meshStandardMaterial
+              <meshPhysicalMaterial
                 color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.glassTint}
-                metalness={0.4}
-                roughness={0.12}
+                roughness={isXray ? 0.4 : 0.06}
+                metalness={isXray ? 0.15 : 0.15}
+                clearcoat={isXray ? 0 : 1}
+                clearcoatRoughness={0.05}
+                envMapIntensity={isXray ? 0.55 : 1.4}
                 transparent
-                opacity={isXray ? 0.14 : 0.62}
+                opacity={isXray ? 0.14 : 0.72}
                 depthWrite={false}
               />
-              {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
+              {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={22} />}
             </mesh>
 
-            {/* A-pillars (L & R) */}
+            {/* Painted A-pillars following tumblehome taper */}
             {[-1, 1].map((side) => (
               <mesh
                 key={`a-pillar-${side}`}
-                position={[side * (cabinW / 2 - 0.03), wsCenterY, wsCenterZ]}
-                rotation={[wsTiltX, 0, 0]}
+                position={[side * (midCabinHalfW + 0.006), wsCenterY, wsCenterZ + 0.008]}
+                rotation={[wsTiltX, 0, side * tumblehomeTilt]}
               >
-                <boxGeometry args={[0.065, wsLength, 0.065]} />
-                <meshStandardMaterial {...shellMaterialProps} />
+                <boxGeometry args={[0.052, wsLength * 0.96, 0.058]} />
+                <meshPhysicalMaterial {...shellMaterialProps} />
               </mesh>
             ))}
 
-            {/* C / D rear pillars (L & R) */}
+            {/* Gloss-black B-pillars separating front & rear side windows */}
+            {!isXray &&
+              !props.isTwoDoor &&
+              [-1, 1].map((side) => (
+                <mesh
+                  key={`b-pillar-${side}`}
+                  position={[
+                    side * (midCabinHalfW + 0.006),
+                    beltY + greenhouseH * 0.48,
+                    (frontDoorRearZ + rearDoorFrontZ) / 2,
+                  ]}
+                  rotation={[0, 0, side * tumblehomeTilt]}
+                >
+                  <boxGeometry args={[0.028, greenhouseH * 0.9, 0.072]} />
+                  <meshPhysicalMaterial
+                    color={SCENE_PALETTE.bPillarGloss}
+                    roughness={0.14}
+                    metalness={0.25}
+                    clearcoat={1}
+                    clearcoatRoughness={0.08}
+                    envMapIntensity={1.2}
+                  />
+                </mesh>
+              ))}
+
+            {/* Painted C / D rear pillars following tumblehome taper */}
             {[-1, 1].map((side) => (
               <mesh
                 key={`c-pillar-${side}`}
-                position={[side * (cabinW / 2 - 0.035), rwCenterY, rwCenterZ]}
-                rotation={[rwTiltX, 0, 0]}
+                position={[side * (midCabinHalfW + 0.006), rwCenterY, rwCenterZ - 0.008]}
+                rotation={[rwTiltX, 0, side * tumblehomeTilt]}
               >
-                <boxGeometry args={[0.08, rwLength, 0.08]} />
-                <meshStandardMaterial {...shellMaterialProps} />
+                <boxGeometry args={[0.064, rwLength * 0.96, 0.074]} />
+                <meshPhysicalMaterial {...shellMaterialProps} />
               </mesh>
             ))}
 
@@ -627,12 +830,12 @@ export function ProceduralCar({
               <mesh
                 position={[
                   0,
-                  props.hasTrunkDeck ? beltY + 0.05 : roofY - 0.02,
-                  props.hasTrunkDeck ? rearDeckRearZ + 0.08 : roofRearZ - 0.06,
+                  props.hasTrunkDeck ? beltY + 0.032 : roofY - 0.004,
+                  props.hasTrunkDeck ? tailRearZ + 0.1 : roofRearZ - 0.055,
                 ]}
               >
-                <boxGeometry args={[cabinW * 0.94, 0.045, 0.14]} />
-                <meshStandardMaterial {...shellMaterialProps} />
+                <boxGeometry args={[roofW * 0.96, 0.04, 0.13]} />
+                <meshPhysicalMaterial {...shellMaterialProps} />
               </mesh>
             )}
           </group>
@@ -646,75 +849,99 @@ export function ProceduralCar({
         {/* 1. ext_hood */}
         <group name="ext_hood" {...bindEvents('ext_hood', exteriorInteractive)}>
           <mesh
-            position={[0, hoodY, hoodCenterZ]}
-            rotation={[0.045, 0, 0]}
+            position={[0, (hoodY + hoodFrontY) / 2 + 0.012, hoodCenterZ]}
+            rotation={[hoodSlopeX, 0, 0]}
             castShadow={!isXray}
             receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.86, 0.08, hoodLength]} />
-            <meshStandardMaterial {...bodyMat('ext_hood')} />
+            <boxGeometry args={[bodyW * 0.84, 0.038, hoodLength * 0.96]} />
+            <meshPhysicalMaterial {...bodyMat('ext_hood')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
-          {/* Subtle sculpted center hood bulge */}
-          <mesh position={[0, hoodY + 0.045, hoodCenterZ - 0.04]} rotation={[0.04, 0, 0]}>
-            <boxGeometry args={[bodyW * 0.42, 0.03, hoodLength * 0.72]} />
-            <meshStandardMaterial {...bodyMat('ext_hood')} />
+          {/* Sculpted center power-dome hood crest */}
+          <mesh
+            position={[0, (hoodY + hoodFrontY) / 2 + 0.032, hoodCenterZ - 0.02]}
+            rotation={[hoodSlopeX, 0, 0]}
+          >
+            <boxGeometry args={[bodyW * 0.44, 0.022, hoodLength * 0.72]} />
+            <meshPhysicalMaterial {...bodyMat('ext_hood')} />
           </mesh>
         </group>
 
         {/* 2. ext_front_bumper */}
         <group name="ext_front_bumper" {...bindEvents('ext_front_bumper', exteriorInteractive)}>
           <mesh
-            position={[0, gc + lowerBodyH * 0.34, halfL - 0.08]}
+            position={[0, gc + lowerBodyH * 0.27, frontFasciaZ - 0.032]}
             castShadow={!isXray}
+            receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.98, lowerBodyH * 0.56, 0.18]} />
-            <meshStandardMaterial {...bodyMat('ext_front_bumper')} />
+            <boxGeometry args={[bodyW * 0.84, lowerBodyH * 0.36, 0.072]} />
+            <meshPhysicalMaterial {...bodyMat('ext_front_bumper')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
-          {/* Front splitter trim */}
-          <mesh position={[0, gc + 0.05, halfL - 0.05]}>
-            <boxGeometry args={[bodyW * 0.92, 0.06, 0.16]} />
-            <meshStandardMaterial {...bodyMat('ext_front_bumper', SCENE_PALETTE.trimDark, 0.2, 0.7)} />
+          {/* Lower aerodynamic front chin splitter */}
+          <mesh position={[0, gc + 0.044, frontFasciaZ - 0.026]}>
+            <boxGeometry args={[bodyW * 0.8, 0.046, 0.076]} />
+            <meshPhysicalMaterial
+              {...bodyMat('ext_front_bumper', SCENE_PALETTE.trimDark, 0.22, 0.65, 0.15)}
+            />
           </mesh>
+          {/* Recessed lower bumper intake opening */}
+          {!isXray && (
+            <mesh position={[0, gc + lowerBodyH * 0.21, frontFasciaZ + 0.005]}>
+              <boxGeometry args={[bodyW * 0.44, lowerBodyH * 0.14, 0.012]} />
+              <meshStandardMaterial
+                color={SCENE_PALETTE.grilleDark}
+                roughness={0.72}
+                metalness={0.25}
+              />
+            </mesh>
+          )}
         </group>
 
         {/* 3. ext_rear_bumper */}
         <group name="ext_rear_bumper" {...bindEvents('ext_rear_bumper', exteriorInteractive)}>
           <mesh
-            position={[0, gc + lowerBodyH * 0.34, -halfL + 0.08]}
+            position={[0, gc + lowerBodyH * 0.27, rearFasciaZ + 0.032]}
             castShadow={!isXray}
+            receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.98, lowerBodyH * 0.56, 0.18]} />
-            <meshStandardMaterial {...bodyMat('ext_rear_bumper')} />
+            <boxGeometry args={[bodyW * 0.84, lowerBodyH * 0.36, 0.072]} />
+            <meshPhysicalMaterial {...bodyMat('ext_rear_bumper')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
-          {/* Lower diffuser */}
-          <mesh position={[0, gc + 0.05, -halfL + 0.05]}>
-            <boxGeometry args={[bodyW * 0.86, 0.07, 0.14]} />
-            <meshStandardMaterial {...bodyMat('ext_rear_bumper', SCENE_PALETTE.trimDark, 0.2, 0.75)} />
+          {/* Lower matte rear diffuser */}
+          <mesh position={[0, gc + 0.048, rearFasciaZ + 0.024]}>
+            <boxGeometry args={[bodyW * 0.78, 0.056, 0.074]} />
+            <meshPhysicalMaterial
+              {...bodyMat('ext_rear_bumper', SCENE_PALETTE.trimDark, 0.2, 0.72, 0.12)}
+            />
           </mesh>
         </group>
 
         {/* 4. ext_grille */}
         <group name="ext_grille" {...bindEvents('ext_grille', exteriorInteractive)}>
-          <mesh position={[0, gc + lowerBodyH * 0.62, halfL - 0.01]}>
-            <boxGeometry args={[bodyW * 0.44, lowerBodyH * 0.34, 0.07]} />
-            <meshStandardMaterial {...bodyMat('ext_grille', SCENE_PALETTE.grilleDark, 0.45, 0.4)} />
+          <mesh position={[0, gc + lowerBodyH * 0.6, frontFasciaZ - 0.006]}>
+            <boxGeometry args={[bodyW * 0.44, lowerBodyH * 0.24, 0.042]} />
+            <meshPhysicalMaterial
+              {...bodyMat('ext_grille', SCENE_PALETTE.grilleDark, 0.45, 0.38, 0.35)}
+            />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
           {/* Horizontal chrome grille slats */}
           {!isXray &&
-            [-0.045, 0, 0.045].map((dy, idx) => (
+            [-0.036, 0, 0.036].map((dy, idx) => (
               <mesh
                 key={idx}
-                position={[0, gc + lowerBodyH * 0.62 + dy, halfL + 0.028]}
+                position={[0, gc + lowerBodyH * 0.6 + dy, frontFasciaZ + 0.018]}
               >
-                <boxGeometry args={[bodyW * 0.4, 0.012, 0.015]} />
-                <meshStandardMaterial
+                <boxGeometry args={[bodyW * 0.4, 0.012, 0.012]} />
+                <meshPhysicalMaterial
                   color={SCENE_PALETTE.chromeLight}
-                  metalness={0.85}
-                  roughness={0.2}
+                  metalness={0.92}
+                  roughness={0.16}
+                  clearcoat={0.5}
+                  envMapIntensity={1.45}
                 />
               </mesh>
             ))}
@@ -725,19 +952,21 @@ export function ProceduralCar({
           {[-1, 1].map((side) => (
             <mesh
               key={`headlight-${side}`}
-              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.68, halfL - 0.02]}
+              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.61, frontFasciaZ - 0.018]}
             >
-              <boxGeometry args={[bodyW * 0.21, lowerBodyH * 0.2, 0.08]} />
-              <meshStandardMaterial
+              <boxGeometry args={[bodyW * 0.19, lowerBodyH * 0.15, 0.056]} />
+              <meshPhysicalMaterial
                 color={headlightVisual?.tintHex ?? SCENE_PALETTE.headlightGlow}
                 emissive={headlightVisual?.tintHex ?? SCENE_PALETTE.headlightGlow}
                 emissiveIntensity={
                   headlightVisual && headlightVisual.emissiveIntensity > 0
-                    ? Math.max(0.85, headlightVisual.emissiveIntensity + 0.4)
-                    : 0.75
+                    ? Math.max(0.95, headlightVisual.emissiveIntensity + 0.45)
+                    : 0.85
                 }
-                roughness={0.15}
-                metalness={0.2}
+                roughness={0.08}
+                metalness={0.18}
+                clearcoat={1}
+                envMapIntensity={1.4}
                 transparent={isXray}
                 opacity={isXray ? 0.35 : 1}
               />
@@ -750,19 +979,21 @@ export function ProceduralCar({
           {[-1, 1].map((side) => (
             <mesh
               key={`taillight-${side}`}
-              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.72, -halfL + 0.02]}
+              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.65, rearFasciaZ + 0.018]}
             >
-              <boxGeometry args={[bodyW * 0.22, lowerBodyH * 0.18, 0.08]} />
-              <meshStandardMaterial
+              <boxGeometry args={[bodyW * 0.2, lowerBodyH * 0.14, 0.056]} />
+              <meshPhysicalMaterial
                 color={taillightVisual?.tintHex ?? SCENE_PALETTE.taillightGlow}
                 emissive={taillightVisual?.tintHex ?? SCENE_PALETTE.taillightGlow}
                 emissiveIntensity={
                   taillightVisual && taillightVisual.emissiveIntensity > 0
-                    ? Math.max(0.85, taillightVisual.emissiveIntensity + 0.4)
-                    : 0.68
+                    ? Math.max(0.95, taillightVisual.emissiveIntensity + 0.45)
+                    : 0.78
                 }
-                roughness={0.2}
-                metalness={0.2}
+                roughness={0.1}
+                metalness={0.18}
+                clearcoat={1}
+                envMapIntensity={1.35}
                 transparent={isXray}
                 opacity={isXray ? 0.35 : 1}
               />
@@ -773,39 +1004,43 @@ export function ProceduralCar({
         {/* 7. ext_windshield (hidden in interior cutaway mode) */}
         {!isInterior && (
           <group name="ext_windshield" {...bindEvents('ext_windshield', exteriorInteractive)}>
-            <mesh position={[0, wsCenterY, wsCenterZ]} rotation={[wsTiltX, 0, 0]}>
-              <boxGeometry args={[cabinW * 0.92, wsLength, 0.032]} />
-              <meshStandardMaterial
+            <mesh
+              position={[
+                0,
+                wsCenterY + wsNormalY * 0.018,
+                wsCenterZ + wsNormalZ * 0.018,
+              ]}
+              rotation={[wsTiltX, 0, 0]}
+            >
+              <boxGeometry args={[midCabinHalfW * 1.84, wsLength * 0.94, 0.022]} />
+              <meshPhysicalMaterial
                 color={
                   isXray
                     ? SCENE_PALETTE.xrayGhostShell
-                    : (getPartAndVisual('ext_windshield').visual?.tintHex ??
-                      SCENE_PALETTE.glassTint)
+                    : (windshieldVisual?.tintHex ?? SCENE_PALETTE.glassTint)
                 }
-                emissive={
-                  getPartAndVisual('ext_windshield').visual?.emissiveHex ??
-                  SCENE_PALETTE.emissiveNone
-                }
-                emissiveIntensity={
-                  getPartAndVisual('ext_windshield').visual?.emissiveIntensity ?? 0
-                }
-                metalness={0.35}
-                roughness={0.08}
+                emissive={windshieldVisual?.emissiveHex ?? SCENE_PALETTE.emissiveNone}
+                emissiveIntensity={windshieldVisual?.emissiveIntensity ?? 0}
+                metalness={0.15}
+                roughness={0.06}
+                clearcoat={isXray ? 0 : 1}
+                clearcoatRoughness={0.05}
+                envMapIntensity={1.4}
                 transparent
-                opacity={isXray ? 0.14 : 0.52}
+                opacity={isXray ? 0.14 : 0.48}
                 depthWrite={false}
               />
               {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
             </mesh>
             {/* Wiper blades at windshield cowl */}
             {!isXray &&
-              [-0.24, 0.22].map((dx, idx) => (
+              [-0.22, 0.2].map((dx, idx) => (
                 <mesh
                   key={idx}
-                  position={[dx, beltY + 0.03, windshieldBaseZ + 0.01]}
+                  position={[dx, beltY + 0.025, windshieldBaseZ + 0.016]}
                   rotation={[0, 0, 0.08]}
                 >
-                  <boxGeometry args={[0.38, 0.02, 0.025]} />
+                  <boxGeometry args={[0.36, 0.018, 0.022]} />
                   <meshStandardMaterial color={SCENE_PALETTE.trimDark} roughness={0.8} />
                 </mesh>
               ))}
@@ -816,23 +1051,26 @@ export function ProceduralCar({
         {!isInterior && (
           <group name="ext_roof_sunroof" {...bindEvents('ext_roof_sunroof', exteriorInteractive)}>
             <mesh
-              position={[0, roofY, roofCenterZ]}
+              position={[0, roofY + 0.003, roofCenterZ]}
               castShadow={!isXray}
               receiveShadow={!isXray}
             >
-              <boxGeometry args={[cabinW * 0.94, 0.065, roofLength]} />
-              <meshStandardMaterial {...bodyMat('ext_roof_sunroof')} />
+              <boxGeometry args={[roofW * 0.88, 0.034, roofLength * 0.9]} />
+              <meshPhysicalMaterial {...bodyMat('ext_roof_sunroof')} />
               {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
             </mesh>
-            {/* Tinted panoramic sunroof glass inset */}
-            <mesh position={[0, roofY + 0.036, roofCenterZ + roofLength * 0.08]}>
-              <boxGeometry args={[cabinW * 0.64, 0.016, roofLength * 0.48]} />
-              <meshStandardMaterial
+            {/* Tinted panoramic sunroof physical glass inset */}
+            <mesh position={[0, roofY + 0.023, roofCenterZ + roofLength * 0.05]}>
+              <boxGeometry args={[roofW * 0.62, 0.014, roofLength * 0.46]} />
+              <meshPhysicalMaterial
                 color={SCENE_PALETTE.glassSunroof}
-                metalness={0.7}
-                roughness={0.1}
+                metalness={0.15}
+                roughness={0.06}
+                clearcoat={isXray ? 0 : 1}
+                clearcoatRoughness={0.04}
+                envMapIntensity={1.4}
                 transparent={isXray}
-                opacity={isXray ? 0.2 : 0.92}
+                opacity={isXray ? 0.2 : 0.94}
                 depthWrite={!isXray}
               />
             </mesh>
@@ -841,13 +1079,15 @@ export function ProceduralCar({
               [-1, 1].map((side) => (
                 <mesh
                   key={`rail-${side}`}
-                  position={[side * (cabinW * 0.43), roofY + 0.055, roofCenterZ]}
+                  position={[side * (roofW * 0.42), roofY + 0.042, roofCenterZ]}
                 >
-                  <boxGeometry args={[0.045, 0.045, roofLength * 0.88]} />
-                  <meshStandardMaterial
+                  <boxGeometry args={[0.042, 0.038, roofLength * 0.86]} />
+                  <meshPhysicalMaterial
                     color={SCENE_PALETTE.chromeLight}
-                    metalness={0.75}
-                    roughness={0.28}
+                    metalness={0.86}
+                    roughness={0.2}
+                    clearcoat={0.5}
+                    envMapIntensity={1.35}
                     transparent={isXray}
                     opacity={isXray ? 0.25 : 1}
                     depthWrite={!isXray}
@@ -867,66 +1107,71 @@ export function ProceduralCar({
             name={meshKey}
             {...bindEvents(meshKey, exteriorInteractive)}
           >
-            {/* Lower sculpted door skin (slightly lower in interior cutaway for clear view) */}
+            {/* Sculpted flush door relief skin fitted between wheel arches */}
             <mesh
-              position={[
-                side * (halfBodyW - 0.03),
-                isInterior ? gc + lowerBodyH * 0.36 : lowerCenterY,
-                frontDoorCenterZ,
-              ]}
+              position={[side * (halfBodyW + 0.005), doorPanelCenterY, frontDoorCenterZ]}
               castShadow={!isXray}
               receiveShadow={!isXray}
             >
-              <boxGeometry
-                args={[
-                  0.09,
-                  isInterior ? lowerBodyH * 0.62 : lowerBodyH * 0.92,
-                  frontDoorLen,
-                ]}
-              />
-              <meshStandardMaterial {...bodyMat(meshKey)} />
+              <boxGeometry args={[0.022, doorPanelH, frontDoorLen]} />
+              <meshPhysicalMaterial {...bodyMat(meshKey)} />
               {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
             </mesh>
-            {/* Flush door handle */}
+            {/* Flush metallic door handle */}
             {!isXray && !isInterior && (
               <mesh
                 position={[
-                  side * (halfBodyW + 0.022),
-                  beltY - 0.14,
-                  frontDoorRearZ + 0.18,
+                  side * (halfBodyW + 0.024),
+                  beltY - 0.13,
+                  frontDoorRearZ + 0.15,
                 ]}
               >
-                <boxGeometry args={[0.024, 0.03, 0.15]} />
-                <meshStandardMaterial
+                <boxGeometry args={[0.022, 0.026, 0.14]} />
+                <meshPhysicalMaterial
                   color={SCENE_PALETTE.chromeLight}
-                  metalness={0.8}
-                  roughness={0.25}
+                  metalness={0.88}
+                  roughness={0.2}
+                  clearcoat={0.5}
+                  envMapIntensity={1.35}
                 />
               </mesh>
             )}
-            {/* Front side window glass (hidden during interior cutaway) */}
+            {/* Front side window physical glass (hidden during interior cutaway) */}
             {!isInterior && (
               <mesh
                 position={[
-                  side * (cabinW / 2 - 0.01),
-                  beltY + greenhouseH * 0.45,
-                  frontDoorCenterZ - (props.hasOpenBed ? 0.1 : 0.06),
+                  side * (midCabinHalfW + 0.012),
+                  beltY + greenhouseH * 0.46,
+                  frontDoorCenterZ - (props.hasOpenBed ? 0.08 : 0.04),
                 ]}
-                rotation={[0, 0, side * 0.12]}
+                rotation={[0, 0, side * tumblehomeTilt]}
               >
                 <boxGeometry
                   args={[
-                    0.026,
-                    greenhouseH * 0.84,
-                    frontDoorLen * (props.hasOpenBed ? 0.74 : 0.82),
+                    0.018,
+                    greenhouseH * 0.8,
+                    frontDoorLen * (props.hasOpenBed ? 0.76 : 0.82),
                   ]}
                 />
-                <meshStandardMaterial
-                  color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.glassTint}
-                  metalness={0.3}
-                  roughness={0.12}
+                <meshPhysicalMaterial
+                  color={
+                    isXray
+                      ? SCENE_PALETTE.xrayGhostShell
+                      : (getPartAndVisual(meshKey).visual?.tintHex ?? SCENE_PALETTE.glassTint)
+                  }
+                  emissive={
+                    getPartAndVisual(meshKey).visual?.emissiveHex ?? SCENE_PALETTE.emissiveNone
+                  }
+                  emissiveIntensity={
+                    (getPartAndVisual(meshKey).visual?.emissiveIntensity ?? 0) * 0.65
+                  }
+                  metalness={0.15}
+                  roughness={0.06}
+                  clearcoat={isXray ? 0 : 1}
+                  clearcoatRoughness={0.05}
+                  envMapIntensity={1.4}
                   transparent
-                  opacity={isXray ? 0.12 : 0.44}
+                  opacity={isXray ? 0.12 : 0.36}
                   depthWrite={false}
                 />
               </mesh>
@@ -945,58 +1190,63 @@ export function ProceduralCar({
             {...bindEvents(meshKey, exteriorInteractive)}
           >
             <mesh
-              position={[
-                side * (halfBodyW - 0.03),
-                isInterior ? gc + lowerBodyH * 0.36 : lowerCenterY,
-                rearDoorCenterZ,
-              ]}
+              position={[side * (halfBodyW + 0.005), doorPanelCenterY, rearDoorCenterZ]}
               castShadow={!isXray}
               receiveShadow={!isXray}
             >
-              <boxGeometry
-                args={[
-                  0.09,
-                  isInterior ? lowerBodyH * 0.62 : lowerBodyH * 0.92,
-                  rearDoorLen,
-                ]}
-              />
-              <meshStandardMaterial {...bodyMat(meshKey)} />
+              <boxGeometry args={[0.022, doorPanelH, rearDoorLen]} />
+              <meshPhysicalMaterial {...bodyMat(meshKey)} />
               {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
             </mesh>
             {/* Rear door handle (omitted on 2-door coupe; included on crew-cab pickup) */}
             {!isXray && !isInterior && !props.isTwoDoor && (
               <mesh
                 position={[
-                  side * (halfBodyW + 0.022),
-                  beltY - 0.14,
-                  rearDoorRearZ + 0.18,
+                  side * (halfBodyW + 0.024),
+                  beltY - 0.13,
+                  rearDoorRearZ + 0.15,
                 ]}
               >
-                <boxGeometry args={[0.024, 0.03, 0.14]} />
-                <meshStandardMaterial
+                <boxGeometry args={[0.022, 0.026, 0.13]} />
+                <meshPhysicalMaterial
                   color={SCENE_PALETTE.chromeLight}
-                  metalness={0.8}
-                  roughness={0.25}
+                  metalness={0.88}
+                  roughness={0.2}
+                  clearcoat={0.5}
+                  envMapIntensity={1.35}
                 />
               </mesh>
             )}
-            {/* Rear side window glass (included within crew-cab greenhouse; hidden in interior cutaway) */}
+            {/* Rear side window physical glass (hidden during interior cutaway) */}
             {!isInterior && (
               <mesh
                 position={[
-                  side * (cabinW / 2 - 0.01),
-                  beltY + greenhouseH * 0.44,
-                  rearDoorCenterZ + 0.04,
+                  side * (midCabinHalfW + 0.012),
+                  beltY + greenhouseH * 0.45,
+                  rearDoorCenterZ + 0.03,
                 ]}
-                rotation={[0, 0, side * 0.12]}
+                rotation={[0, 0, side * tumblehomeTilt]}
               >
-                <boxGeometry args={[0.026, greenhouseH * 0.8, rearDoorLen * 0.76]} />
-                <meshStandardMaterial
-                  color={isXray ? SCENE_PALETTE.xrayGhostShell : SCENE_PALETTE.glassTint}
-                  metalness={0.3}
-                  roughness={0.12}
+                <boxGeometry args={[0.018, greenhouseH * 0.76, rearDoorLen * 0.76]} />
+                <meshPhysicalMaterial
+                  color={
+                    isXray
+                      ? SCENE_PALETTE.xrayGhostShell
+                      : (getPartAndVisual(meshKey).visual?.tintHex ?? SCENE_PALETTE.glassTint)
+                  }
+                  emissive={
+                    getPartAndVisual(meshKey).visual?.emissiveHex ?? SCENE_PALETTE.emissiveNone
+                  }
+                  emissiveIntensity={
+                    (getPartAndVisual(meshKey).visual?.emissiveIntensity ?? 0) * 0.65
+                  }
+                  metalness={0.15}
+                  roughness={0.06}
+                  clearcoat={isXray ? 0 : 1}
+                  clearcoatRoughness={0.05}
+                  envMapIntensity={1.4}
                   transparent
-                  opacity={isXray ? 0.12 : 0.44}
+                  opacity={isXray ? 0.12 : 0.36}
                   depthWrite={false}
                 />
               </mesh>
@@ -1012,17 +1262,17 @@ export function ProceduralCar({
           {[-1, 1].map((side) => (
             <group
               key={`mirror-${side}`}
-              position={[side * (halfBodyW + 0.09), beltY + 0.04, windshieldBaseZ - 0.1]}
+              position={[side * (halfBodyW + 0.085), beltY + 0.035, frontDoorFrontZ - 0.1]}
             >
-              <mesh position={[side * -0.04, -0.03, 0]}>
-                <boxGeometry args={[0.1, 0.04, 0.06]} />
-                <meshStandardMaterial
-                  {...bodyMat('ext_side_mirrors', SCENE_PALETTE.trimDark, 0.3, 0.6)}
+              <mesh position={[side * -0.04, -0.025, 0]}>
+                <boxGeometry args={[0.095, 0.036, 0.055]} />
+                <meshPhysicalMaterial
+                  {...bodyMat('ext_side_mirrors', SCENE_PALETTE.trimDark, 0.28, 0.58, 0.15)}
                 />
               </mesh>
               <mesh>
-                <boxGeometry args={[0.14, 0.09, 0.08]} />
-                <meshStandardMaterial {...bodyMat('ext_side_mirrors')} />
+                <boxGeometry args={[0.135, 0.082, 0.074]} />
+                <meshPhysicalMaterial {...bodyMat('ext_side_mirrors')} />
               </mesh>
             </group>
           ))}
@@ -1049,28 +1299,28 @@ export function ProceduralCar({
           {...bindEvents('ext_brakes', exteriorInteractive || isXray)}
         >
           {wheelConfigs.map((cfg) => {
-            const inboardX = cfg.pos[0] + (cfg.isLeft ? -wheelWidth * 0.42 : wheelWidth * 0.42);
+            const inboardX = cfg.pos[0] + (cfg.isLeft ? -wheelWidth * 0.26 : wheelWidth * 0.26);
             return (
               <group key={`brake-${cfg.meshKey}`} position={[inboardX, wr, cfg.pos[2]]}>
                 <mesh rotation={[0, 0, Math.PI / 2]}>
-                  <cylinderGeometry args={[wr * 0.46, wr * 0.46, 0.036, 20]} />
+                  <cylinderGeometry args={[wr * 0.48, wr * 0.48, 0.034, 24]} />
                   <meshStandardMaterial
                     color={brakeVisual?.tintHex ?? SCENE_PALETTE.brakeRotor}
                     emissive={brakeVisual?.emissiveHex ?? SCENE_PALETTE.emissiveNone}
                     emissiveIntensity={brakeVisual?.emissiveIntensity ?? 0}
-                    metalness={0.82}
-                    roughness={0.32}
+                    metalness={0.86}
+                    roughness={0.28}
                   />
                 </mesh>
                 {/* Caliper block */}
                 <mesh position={[0, wr * 0.14, cfg.pos[2] > 0 ? -wr * 0.34 : wr * 0.34]}>
-                  <boxGeometry args={[0.07, wr * 0.3, wr * 0.22]} />
+                  <boxGeometry args={[0.068, wr * 0.3, wr * 0.22]} />
                   <meshStandardMaterial
                     color={brakeVisual?.tintHex ?? SCENE_PALETTE.brakeCaliper}
                     emissive={brakeVisual?.emissiveHex ?? SCENE_PALETTE.emissiveNone}
                     emissiveIntensity={brakeVisual?.emissiveIntensity ?? 0}
-                    metalness={0.55}
-                    roughness={0.38}
+                    metalness={0.58}
+                    roughness={0.34}
                   />
                 </mesh>
               </group>
@@ -1084,20 +1334,22 @@ export function ProceduralCar({
           {...bindEvents('ext_exhaust', exteriorInteractive || isXray)}
         >
           {/* Rear silencer muffler canister */}
-          <mesh position={[-halfW * 0.46, gc + 0.03, -halfL + 0.44]}>
-            <boxGeometry args={[0.26, 0.14, 0.44]} />
+          <mesh position={[-halfW * 0.44, gc + 0.035, -halfL + 0.42]}>
+            <boxGeometry args={[0.25, 0.13, 0.42]} />
             <meshStandardMaterial
-              {...solidPartMat('ext_exhaust', SCENE_PALETTE.exhaustSteel, 0.65, 0.42)}
+              {...solidPartMat('ext_exhaust', SCENE_PALETTE.exhaustSteel, 0.68, 0.38)}
             />
           </mesh>
           {/* Chrome exhaust tailpipe tip */}
           <mesh
-            position={[-halfW * 0.46, gc + 0.02, -halfL + 0.07]}
+            position={[-halfW * 0.44, gc + 0.025, tailRearZ + 0.04]}
             rotation={[Math.PI / 2, 0, 0]}
           >
-            <cylinderGeometry args={[0.048, 0.048, 0.28, 16]} />
-            <meshStandardMaterial
-              {...solidPartMat('ext_exhaust', SCENE_PALETTE.chromeLight, 0.88, 0.22)}
+            <cylinderGeometry args={[0.046, 0.046, 0.26, 20]} />
+            <meshPhysicalMaterial
+              {...solidPartMat('ext_exhaust', SCENE_PALETTE.chromeLight, 0.92, 0.15)}
+              clearcoat={0.5}
+              envMapIntensity={1.45}
             />
           </mesh>
         </group>
@@ -1109,8 +1361,8 @@ export function ProceduralCar({
       {!isXray && (
         <group name="interior_parts">
           {/* Structural cabin dashboard base (non-clickable background slab) */}
-          <mesh position={[0, dashY - 0.06, dashZ + 0.06]}>
-            <boxGeometry args={[cabinW * 0.9, 0.22, 0.34]} />
+          <mesh position={[0, dashY - 0.05, dashZ + 0.04]}>
+            <boxGeometry args={[Math.min(cabinW * 0.86, W * 0.7), 0.22, 0.32]} />
             <meshStandardMaterial
               color={SCENE_PALETTE.interiorDash}
               roughness={0.78}
@@ -1121,7 +1373,7 @@ export function ProceduralCar({
           {/* 20. int_steering_wheel */}
           <group
             name="int_steering_wheel"
-            position={[cabinW * 0.26, dashY + 0.06, dashZ - 0.14]}
+            position={[cabinW * 0.24, dashY + 0.07, dashZ - 0.14]}
             {...bindEvents('int_steering_wheel', interiorInteractive)}
           >
             {/* Column shaft */}
@@ -1150,7 +1402,7 @@ export function ProceduralCar({
           {/* 21. int_instrument_cluster */}
           <group
             name="int_instrument_cluster"
-            position={[cabinW * 0.26, dashY + 0.12, dashZ + 0.01]}
+            position={[cabinW * 0.24, dashY + 0.12, dashZ + 0.01]}
             {...bindEvents('int_instrument_cluster', interiorInteractive)}
           >
             <mesh>
@@ -1223,12 +1475,12 @@ export function ProceduralCar({
           {/* 24. int_gear_shifter */}
           <group
             name="int_gear_shifter"
-            position={[0, cabinFloorY + 0.18, frontSeatZ + 0.24]}
+            position={[0, cabinFloorY + 0.18, frontSeatZ + 0.22]}
             {...bindEvents('int_gear_shifter', interiorInteractive)}
           >
             {/* Center console bridge */}
             <mesh>
-              <boxGeometry args={[0.24, 0.22, 0.72]} />
+              <boxGeometry args={[0.24, 0.22, 0.68]} />
               <meshStandardMaterial
                 {...solidPartMat('int_gear_shifter', SCENE_PALETTE.interiorConsole, 0.2, 0.68)}
               />
@@ -1251,26 +1503,26 @@ export function ProceduralCar({
           {/* 25. int_seat_driver */}
           <group
             name="int_seat_driver"
-            position={[cabinW * 0.26, cabinFloorY + 0.16, frontSeatZ]}
+            position={[cabinW * 0.24, cabinFloorY + 0.16, frontSeatZ]}
             {...bindEvents('int_seat_driver', interiorInteractive)}
           >
             {/* Cushion */}
             <mesh position={[0, 0, 0.06]}>
-              <boxGeometry args={[0.46, 0.13, 0.48]} />
+              <boxGeometry args={[0.44, 0.13, 0.46]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_driver', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
             {/* Backrest */}
-            <mesh position={[0, 0.28, -0.15]} rotation={[-0.18, 0, 0]}>
-              <boxGeometry args={[0.44, 0.54, 0.13]} />
+            <mesh position={[0, 0.28, -0.14]} rotation={[-0.18, 0, 0]}>
+              <boxGeometry args={[0.42, 0.52, 0.13]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_driver', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
             {/* Headrest */}
-            <mesh position={[0, 0.62, -0.21]}>
-              <boxGeometry args={[0.24, 0.16, 0.1]} />
+            <mesh position={[0, 0.6, -0.2]}>
+              <boxGeometry args={[0.23, 0.15, 0.1]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_driver', SCENE_PALETTE.interiorSeatAccent, 0.15, 0.78)}
               />
@@ -1280,23 +1532,23 @@ export function ProceduralCar({
           {/* 26. int_seat_passenger */}
           <group
             name="int_seat_passenger"
-            position={[-cabinW * 0.26, cabinFloorY + 0.16, frontSeatZ]}
+            position={[-cabinW * 0.24, cabinFloorY + 0.16, frontSeatZ]}
             {...bindEvents('int_seat_passenger', interiorInteractive)}
           >
             <mesh position={[0, 0, 0.06]}>
-              <boxGeometry args={[0.46, 0.13, 0.48]} />
+              <boxGeometry args={[0.44, 0.13, 0.46]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_passenger', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
-            <mesh position={[0, 0.28, -0.15]} rotation={[-0.18, 0, 0]}>
-              <boxGeometry args={[0.44, 0.54, 0.13]} />
+            <mesh position={[0, 0.28, -0.14]} rotation={[-0.18, 0, 0]}>
+              <boxGeometry args={[0.42, 0.52, 0.13]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_passenger', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
-            <mesh position={[0, 0.62, -0.21]}>
-              <boxGeometry args={[0.24, 0.16, 0.1]} />
+            <mesh position={[0, 0.6, -0.2]}>
+              <boxGeometry args={[0.23, 0.15, 0.1]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_passenger', SCENE_PALETTE.interiorSeatAccent, 0.15, 0.78)}
               />
@@ -1310,20 +1562,20 @@ export function ProceduralCar({
             {...bindEvents('int_seat_rear', interiorInteractive)}
           >
             <mesh position={[0, 0, 0.06]}>
-              <boxGeometry args={[cabinW * 0.82, 0.14, 0.44]} />
+              <boxGeometry args={[cabinW * 0.78, 0.14, 0.42]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_rear', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
-            <mesh position={[0, 0.27, -0.14]} rotation={[-0.16, 0, 0]}>
-              <boxGeometry args={[cabinW * 0.82, 0.48, 0.13]} />
+            <mesh position={[0, 0.26, -0.13]} rotation={[-0.16, 0, 0]}>
+              <boxGeometry args={[cabinW * 0.78, 0.46, 0.13]} />
               <meshStandardMaterial
                 {...solidPartMat('int_seat_rear', SCENE_PALETTE.interiorSeat, 0.12, 0.82)}
               />
             </mesh>
-            {[-0.32, 0.32].map((dx, idx) => (
-              <mesh key={idx} position={[dx, 0.57, -0.19]}>
-                <boxGeometry args={[0.22, 0.14, 0.09]} />
+            {[-0.3, 0.3].map((dx, idx) => (
+              <mesh key={idx} position={[dx, 0.55, -0.18]}>
+                <boxGeometry args={[0.21, 0.14, 0.09]} />
                 <meshStandardMaterial
                   {...solidPartMat('int_seat_rear', SCENE_PALETTE.interiorSeatAccent, 0.15, 0.78)}
                 />
@@ -1334,7 +1586,7 @@ export function ProceduralCar({
           {/* 28. int_pedals */}
           <group
             name="int_pedals"
-            position={[cabinW * 0.26, cabinFloorY + 0.12, dashZ + 0.06]}
+            position={[cabinW * 0.24, cabinFloorY + 0.12, dashZ + 0.05]}
             {...bindEvents('int_pedals', interiorInteractive)}
           >
             <mesh position={[0.06, 0, 0]} rotation={[0.45, 0, 0]}>
@@ -1354,11 +1606,11 @@ export function ProceduralCar({
           {/* 29. int_cabin_air_filter */}
           <group
             name="int_cabin_air_filter"
-            position={[-cabinW * 0.27, dashY - 0.15, dashZ + 0.02]}
+            position={[-cabinW * 0.24, dashY - 0.14, dashZ + 0.01]}
             {...bindEvents('int_cabin_air_filter', interiorInteractive)}
           >
             <mesh>
-              <boxGeometry args={[0.32, 0.14, 0.22]} />
+              <boxGeometry args={[0.3, 0.14, 0.22]} />
               <meshStandardMaterial
                 {...solidPartMat('int_cabin_air_filter', SCENE_PALETTE.interiorFilterBay, 0.25, 0.65)}
               />

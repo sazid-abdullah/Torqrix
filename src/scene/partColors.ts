@@ -72,7 +72,7 @@ export const SCENE_PALETTE = {
   // Stage & lighting (dark + light canvas backgrounds)
   canvasBgDark: '#0B0F1A',
   canvasBgLight: '#E8EFF7',
-  floorDark: '#0E1525',
+  floorDark: '#131C30',
   floorLight: '#DCE6F2',
   gridCellDark: '#1E293B',
   gridSectionDark: '#0EA5E9',
@@ -85,9 +85,26 @@ export const SCENE_PALETTE = {
   hemiGroundDark: '#0F172A',
   hemiSkyLight: '#FFFFFF',
   hemiGroundLight: '#94A3B8',
+  contactShadowDark: '#020617',
+  contactShadowLight: '#1E293B',
+
+  // Offline procedural IBL studio Lightformer colors
+  envBgDark: '#0D1526',
+  envBgLight: '#D8E3F0',
+  envOverheadSoftbox: '#FFFFFF',
+  envSideStripCool: '#E0F2FE',
+  envSideStripWarm: '#F8FAFC',
+  envFrontRim: '#BAE6FD',
+  envRearAccent: '#38BDF8',
+  envGroundBounceDark: '#1E293B',
+  envGroundBounceLight: '#CBD5E1',
 
   // Exterior materials
   trimDark: '#1F2937',
+  claddingDark: '#141B29',
+  wheelWellLiner: '#090D16',
+  bPillarGloss: '#0F172A',
+  bedLinerDark: '#131926',
   grilleDark: '#111827',
   chromeLight: '#CBD5E1',
   glassTint: '#1E3A5F',
@@ -95,6 +112,8 @@ export const SCENE_PALETTE = {
   headlightGlow: '#F0F9FF',
   taillightGlow: '#DC2626',
   tireRubber: '#171C26',
+  tireSidewall: '#1B2230',
+  rimInnerBarrel: '#111827',
   alloyRim: '#94A3B8',
   brakeRotor: '#CBD5E1',
   brakeCaliper: '#475569',
@@ -178,7 +197,7 @@ export const PROCEDURAL_MESH_KEYS: readonly string[] = [
 
 export const ARCHETYPE_PROPORTIONS: Record<BodyArchetype, ArchetypeProportions> = {
   suv: {
-    beltRatio: 0.48,
+    beltRatio: 0.51,
     hoodDropM: 0.04,
     windshieldBaseZRatio: 0.38,
     roofFrontZRatio: 0.22,
@@ -192,8 +211,8 @@ export const ARCHETYPE_PROPORTIONS: Record<BodyArchetype, ArchetypeProportions> 
     isTwoDoor: false,
   },
   sedan: {
-    beltRatio: 0.46,
-    hoodDropM: 0.05,
+    beltRatio: 0.54,
+    hoodDropM: 0.045,
     windshieldBaseZRatio: 0.36,
     roofFrontZRatio: 0.16,
     roofRearZRatio: -0.34,
@@ -206,7 +225,7 @@ export const ARCHETYPE_PROPORTIONS: Record<BodyArchetype, ArchetypeProportions> 
     isTwoDoor: false,
   },
   hatchback: {
-    beltRatio: 0.46,
+    beltRatio: 0.51,
     hoodDropM: 0.04,
     windshieldBaseZRatio: 0.38,
     roofFrontZRatio: 0.2,
@@ -220,7 +239,7 @@ export const ARCHETYPE_PROPORTIONS: Record<BodyArchetype, ArchetypeProportions> 
     isTwoDoor: false,
   },
   pickup: {
-    beltRatio: 0.49,
+    beltRatio: 0.52,
     hoodDropM: 0.04,
     windshieldBaseZRatio: 0.38,
     roofFrontZRatio: 0.22,
@@ -234,8 +253,8 @@ export const ARCHETYPE_PROPORTIONS: Record<BodyArchetype, ArchetypeProportions> 
     isTwoDoor: false,
   },
   coupe: {
-    beltRatio: 0.47,
-    hoodDropM: 0.06,
+    beltRatio: 0.6,
+    hoodDropM: 0.045,
     windshieldBaseZRatio: 0.28,
     roofFrontZRatio: 0.08,
     roofRearZRatio: -0.3,

@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { DEFAULT_PART_TEMPLATES } from '../../data/defaultParts';
 import { ARCHETYPE_BASE_DIMENSIONS } from '../../lib/carResolver';
 import type { BodyArchetype, VehiclePart, ViewMode } from '../../types/vehicle';
+import {
+  buildSculptedBodyGeometries,
+  computeSculptedCarMetrics,
+  disposeSculptedBodyGeometries,
+} from '../carBodyGeometry';
 import {
   PROCEDURAL_MESH_KEYS,
   SCENE_PALETTE,
@@ -285,5 +291,139 @@ describe('PROCEDURAL_MESH_KEYS', () => {
     expect(missing).toEqual([]);
     expect(extra).toEqual([]);
     expect(PROCEDURAL_MESH_KEYS.length).toBe(38);
+  });
+});
+
+function computeSignedVolume(geo: THREE.BufferGeometry): number {
+  const pos = geo.getAttribute('position');
+  const idx = geo.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+  let volume = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const i0 = idx ? idx.getX(t * 3) : t * 3;
+    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i1);
+    c.fromBufferAttribute(pos, i2);
+    cross.crossVectors(b, c);
+    volume += a.dot(cross) / 6;
+  }
+
+  return volume;
+}
+
+describe('buildSculptedBodyGeometries', () => {
+  it('builds finite, grounded, dimension-bounded sculpted geometries with wheel clearance across all 5 archetypes', () => {
+    const archetypes: BodyArchetype[] = ['suv', 'sedan', 'hatchback', 'pickup', 'coupe'];
+    const eps = 1e-3;
+    const archetypeSignatures = new Set<string>();
+
+    for (const archetype of archetypes) {
+      const dims = ARCHETYPE_BASE_DIMENSIONS[archetype];
+      const metrics = computeSculptedCarMetrics(archetype, dims);
+      const bundle = buildSculptedBodyGeometries(archetype, dims);
+
+      const wheelCenters: readonly [number, number, number][] = [
+        [metrics.wheelTrackX, metrics.wr, metrics.zFrontAxle],
+        [-metrics.wheelTrackX, metrics.wr, metrics.zFrontAxle],
+        [metrics.wheelTrackX, metrics.wr, metrics.zRearAxle],
+        [-metrics.wheelTrackX, metrics.wr, metrics.zRearAxle],
+      ];
+
+      const geos: readonly [string, THREE.BufferGeometry][] = [
+        ['lowerBodyGeo', bundle.lowerBodyGeo],
+        ['fenderArchTrimGeo', bundle.fenderArchTrimGeo],
+        ['upperCabinGeo', bundle.upperCabinGeo],
+      ];
+
+      for (const [name, geo] of geos) {
+        const position = geo.getAttribute('position');
+        const normal = geo.getAttribute('normal');
+
+        expect(position).toBeDefined();
+        expect(normal).toBeDefined();
+        expect(position.count).toBeGreaterThan(0);
+        expect(normal.count).toBe(position.count);
+
+        let nonFinitePositionIndex = -1;
+        for (let i = 0; i < position.array.length; i++) {
+          if (!Number.isFinite(position.array[i])) {
+            nonFinitePositionIndex = i;
+            break;
+          }
+        }
+        expect(nonFinitePositionIndex).toBe(-1);
+
+        let nonFiniteNormalIndex = -1;
+        for (let i = 0; i < normal.array.length; i++) {
+          if (!Number.isFinite(normal.array[i])) {
+            nonFiniteNormalIndex = i;
+            break;
+          }
+        }
+        expect(nonFiniteNormalIndex).toBe(-1);
+
+        // Positive signed volume confirms valid outward-facing triangle winding
+        expect(computeSignedVolume(geo)).toBeGreaterThan(0);
+
+        geo.computeBoundingBox();
+        const box = geo.boundingBox;
+        expect(box).not.toBeNull();
+        if (!box) continue;
+
+        // Centered symmetrically around X = 0
+        expect(Math.abs((box.min.x + box.max.x) / 2)).toBeLessThan(1e-4);
+
+        // Strictly bounded within physical vehicle dimensions & grounded above road plane
+        expect(box.min.x).toBeGreaterThanOrEqual(-dims.widthM / 2 - eps);
+        expect(box.max.x).toBeLessThanOrEqual(dims.widthM / 2 + eps);
+        expect(box.min.y).toBeGreaterThanOrEqual(0);
+        expect(box.max.y).toBeLessThanOrEqual(dims.heightM + eps);
+        expect(box.min.z).toBeGreaterThanOrEqual(-dims.lengthM / 2 - eps);
+        expect(box.max.z).toBeLessThanOrEqual(dims.lengthM / 2 + eps);
+
+        // Lower body & arch trim vertices inside the wheel track must clear all 4 tires
+        if (name !== 'upperCabinGeo') {
+          let wheelIntrusions = 0;
+          for (let i = 0; i < position.count; i++) {
+            const vx = position.getX(i);
+            const vy = position.getY(i);
+            const vz = position.getZ(i);
+            for (const [wx, wy, wz] of wheelCenters) {
+              if (Math.abs(vx - wx) < metrics.wheelWidth / 2 - 0.002) {
+                if (Math.hypot(vy - wy, vz - wz) < metrics.wr + 0.015) {
+                  wheelIntrusions++;
+                }
+              }
+            }
+          }
+          expect(wheelIntrusions).toBe(0);
+        }
+      }
+
+      // Upper greenhouse canopy must taper narrower than the sculpted lower body
+      const lowerBox = bundle.lowerBodyGeo.boundingBox!;
+      const cabinBox = bundle.upperCabinGeo.boundingBox!;
+      const lowerWidth = lowerBox.max.x - lowerBox.min.x;
+      const cabinWidth = cabinBox.max.x - cabinBox.min.x;
+      expect(cabinWidth).toBeLessThan(lowerWidth);
+      expect(cabinBox.max.y).toBeGreaterThan(lowerBox.max.y);
+
+      archetypeSignatures.add(
+        `${computeSignedVolume(bundle.lowerBodyGeo).toFixed(3)}:${computeSignedVolume(bundle.upperCabinGeo).toFixed(3)}`,
+      );
+
+      // Clean disposal without throwing
+      expect(() => disposeSculptedBodyGeometries(bundle)).not.toThrow();
+    }
+
+    // All 5 archetypes produce distinct sculpted lower/cabin volumes
+    expect(archetypeSignatures.size).toBe(5);
   });
 });

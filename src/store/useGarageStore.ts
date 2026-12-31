@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { DEFAULT_PART_TEMPLATES } from '../data/defaultParts';
 import { createVehicleFromInput, generateSafeId } from '../lib/carResolver';
+import { clampBodyProfileParams } from '../lib/npuVisionPipeline';
 import {
   loadGarageState,
   parsePersistedGarageState,
@@ -15,6 +16,7 @@ import type {
   PartServiceRecord,
   PartStatus,
   Vehicle,
+  VehicleBodyProfile,
   VehicleCustomModelMeta,
   VehiclePartPatch,
   VehicleRenderSource,
@@ -45,6 +47,11 @@ export interface GarageState {
     renderSource?: VehicleRenderSource,
   ) => void;
   setVehicleRenderSource: (vehicleId: string, source: VehicleRenderSource) => void;
+  updateVehicleBodyProfile: (
+    vehicleId: string,
+    profile: VehicleBodyProfile | null,
+    paintColor?: string,
+  ) => void;
   rotateVehicleCustomModel: (vehicleId: string, deltaDeg?: number) => void;
   updatePartAnchor: (
     vehicleId: string,
@@ -121,6 +128,23 @@ function normalizeRotationYDeg(deg: number): ModelRotationYDeg {
     return mod;
   }
   return 0;
+}
+
+const HEX_PAINT_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const DATA_URL_META_RE = /^data:/i;
+
+function sanitizeOptionalProfileMeta(
+  value: string | undefined,
+  maxLength: number,
+): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || DATA_URL_META_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed.slice(0, maxLength);
 }
 
 const DEFAULT_ANCHOR_BY_PART_ID = new Map<string, NormalizedAnchor>(
@@ -473,6 +497,54 @@ export const useGarageStore = create<GarageState>((set, get) => ({
         return {
           ...vehicle,
           renderSource: source,
+          updatedAt: nowIso,
+        };
+      });
+
+      if (!changed) {
+        return state;
+      }
+      const next = { vehicles: nextVehicles };
+      enqueuePersist({ ...state, ...next });
+      return next;
+    });
+  },
+
+  updateVehicleBodyProfile: (vehicleId, profile, paintColor) => {
+    const nowIso = new Date().toISOString();
+    const validatedPaint =
+      typeof paintColor === 'string' && HEX_PAINT_COLOR_RE.test(paintColor.trim())
+        ? paintColor.trim().toUpperCase()
+        : undefined;
+
+    set((state) => {
+      let changed = false;
+      const nextVehicles = state.vehicles.map((vehicle) => {
+        if (vehicle.id !== vehicleId) {
+          return vehicle;
+        }
+        changed = true;
+
+        let nextBodyProfile: VehicleBodyProfile | undefined;
+        if (profile !== null) {
+          const clamped = clampBodyProfileParams(profile, vehicle.archetype);
+          nextBodyProfile = {
+            ...clamped,
+            sourcePhotoName: sanitizeOptionalProfileMeta(
+              profile.sourcePhotoName,
+              160,
+            ),
+            fittedAt:
+              sanitizeOptionalProfileMeta(profile.fittedAt, 64) ?? nowIso,
+            backendUsed: sanitizeOptionalProfileMeta(profile.backendUsed, 64),
+          };
+        }
+
+        return {
+          ...vehicle,
+          bodyProfile: nextBodyProfile,
+          paintColor: validatedPaint ?? vehicle.paintColor,
+          renderSource: 'procedural' as VehicleRenderSource,
           updatedAt: nowIso,
         };
       });

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type DragEvent,
   type FormEvent,
 } from 'react';
@@ -14,6 +15,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   Download,
@@ -21,14 +24,17 @@ import {
   Eye,
   Globe,
   Link2,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Search,
+  Sliders,
   Sparkles,
   Terminal,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   fetchRemoteGlbBuffer,
@@ -42,7 +48,23 @@ import {
   validateGlbBuffer,
   type SketchfabCarResult,
 } from '../lib/modelStore';
-import type { BodyArchetype, Vehicle, VehicleCustomModelMeta } from '../types/vehicle';
+import {
+  analyzeCarPhotoToTwinProfile,
+  clampBodyProfileParams,
+  probeComputeCapabilities,
+  requestLocalNpuBridgeProfile,
+  type AcceleratorBackend,
+  type BodyProfileParams,
+  type ComputeCapabilityReport,
+  type PhotoTwinAnalysisResult,
+  type RgbaImageInput,
+} from '../lib/npuVisionPipeline';
+import type {
+  BodyArchetype,
+  Vehicle,
+  VehicleBodyProfile,
+  VehicleCustomModelMeta,
+} from '../types/vehicle';
 
 export interface ModelSourceModalProps {
   vehicle: Vehicle;
@@ -54,9 +76,219 @@ export interface ModelSourceModalProps {
   onRotateCustomModel: () => void;
   onResetPinPositions: () => void;
   onRemoveCustomModel: () => void;
+  onApplyBodyProfile: (
+    profile: VehicleBodyProfile | null,
+    paintColor?: string,
+  ) => void;
 }
 
-type ModelSourceTab = 'cc0' | 'photo3d' | 'sketchfab';
+type ModelSourceTab = 'npu-photo' | 'cc0' | 'photo3d' | 'sketchfab';
+
+const DEFAULT_LOFT_SLIDER_PROFILES: Readonly<
+  Record<BodyArchetype, BodyProfileParams>
+> = {
+  suv: {
+    hoodHeightRatio: 0.53,
+    hoodLengthRatio: 0.31,
+    roofHeightRatio: 1.0,
+    cabinLengthRatio: 0.62,
+    windshieldRake: 0.22,
+    rearSlope: 0.18,
+    fenderFlare: 0.64,
+    noseTaper: 0.12,
+    groundClearanceRatio: 1.0,
+  },
+  sedan: {
+    hoodHeightRatio: 0.54,
+    hoodLengthRatio: 0.32,
+    roofHeightRatio: 1.0,
+    cabinLengthRatio: 0.47,
+    windshieldRake: 0.32,
+    rearSlope: 0.38,
+    fenderFlare: 0.28,
+    noseTaper: 0.18,
+    groundClearanceRatio: 1.0,
+  },
+  hatchback: {
+    hoodHeightRatio: 0.52,
+    hoodLengthRatio: 0.3,
+    roofHeightRatio: 1.0,
+    cabinLengthRatio: 0.62,
+    windshieldRake: 0.26,
+    rearSlope: 0.26,
+    fenderFlare: 0.38,
+    noseTaper: 0.16,
+    groundClearanceRatio: 1.0,
+  },
+  pickup: {
+    hoodHeightRatio: 0.55,
+    hoodLengthRatio: 0.31,
+    roofHeightRatio: 1.0,
+    cabinLengthRatio: 0.35,
+    windshieldRake: 0.2,
+    rearSlope: 0.1,
+    fenderFlare: 0.78,
+    noseTaper: 0.1,
+    groundClearanceRatio: 1.0,
+  },
+  coupe: {
+    hoodHeightRatio: 0.6,
+    hoodLengthRatio: 0.36,
+    roofHeightRatio: 1.0,
+    cabinLengthRatio: 0.47,
+    windshieldRake: 0.42,
+    rearSlope: 0.54,
+    fenderFlare: 0.68,
+    noseTaper: 0.24,
+    groundClearanceRatio: 1.0,
+  },
+};
+
+type TuneSliderKey =
+  | 'hoodHeightRatio'
+  | 'roofHeightRatio'
+  | 'windshieldRake'
+  | 'fenderFlare'
+  | 'noseTaper';
+
+const NPU_TUNE_SLIDERS: readonly {
+  key: TuneSliderKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  formatValue: (v: number) => string;
+}[] = [
+  {
+    key: 'hoodHeightRatio',
+    label: 'Hood Height',
+    min: 0.45,
+    max: 0.85,
+    step: 0.01,
+    formatValue: (v) => `${Math.round(v * 100)}%`,
+  },
+  {
+    key: 'roofHeightRatio',
+    label: 'Roofline Height',
+    min: 0.85,
+    max: 1.12,
+    step: 0.01,
+    formatValue: (v) => `${Math.round(v * 100)}%`,
+  },
+  {
+    key: 'windshieldRake',
+    label: 'Windshield Rake',
+    min: 0.15,
+    max: 0.55,
+    step: 0.01,
+    formatValue: (v) => `${Math.round(v * 100)}%`,
+  },
+  {
+    key: 'fenderFlare',
+    label: 'Fender Flare',
+    min: 0.0,
+    max: 1.0,
+    step: 0.02,
+    formatValue: (v) => `${Math.round(v * 100)}%`,
+  },
+  {
+    key: 'noseTaper',
+    label: 'Nose Taper',
+    min: 0.06,
+    max: 0.32,
+    step: 0.01,
+    formatValue: (v) => `${Math.round(v * 100)}%`,
+  },
+] as const;
+
+const LOCAL_NPU_BRIDGE_COMMANDS =
+  'pip install -r scripts/requirements-npu.txt\npython scripts/local-npu-bridge.py';
+
+const ALLOWED_PHOTO_MIME_RE = /^image\/(jpeg|jpg|png|webp)$/i;
+const ALLOWED_PHOTO_EXT_RE = /\.(jpe?g|png|webp)$/i;
+const MAX_PHOTO_UPLOAD_BYTES = 15 * 1024 * 1024;
+
+function getDefaultProfileForVehicle(archetype: BodyArchetype): BodyProfileParams {
+  return { ...DEFAULT_LOFT_SLIDER_PROFILES[archetype] };
+}
+
+function getInitialDraftProfile(vehicle: Vehicle): BodyProfileParams {
+  if (vehicle.bodyProfile) {
+    return clampBodyProfileParams(vehicle.bodyProfile, vehicle.archetype);
+  }
+  return getDefaultProfileForVehicle(vehicle.archetype);
+}
+
+function formatBackendBadgeLabel(backend: AcceleratorBackend): string {
+  switch (backend) {
+    case 'openvino-npu':
+      return 'Intel NPU (OpenVINO)';
+    case 'openvino-igpu':
+      return 'Intel iGPU (OpenVINO)';
+    case 'webnn-npu':
+      return 'WebNN NPU';
+    case 'webnn-gpu':
+      return 'WebNN GPU';
+    case 'webgpu':
+      return 'WebGPU';
+    default:
+      return 'On-Device CPU';
+  }
+}
+
+async function decodeImageFileToRgba(file: File): Promise<RgbaImageInput> {
+  const maxDim = 384;
+
+  if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, maxDim / Math.max(1, bitmap.width, bitmap.height));
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error('2D canvas context unavailable for on-device photo analysis.');
+      }
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const imageData = ctx.getImageData(0, 0, width, height);
+      return { width, height, data: imageData.data };
+    } finally {
+      bitmap?.close();
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () =>
+        reject(new Error('Could not decode this photo. Try a standard JPG, PNG, or WebP file.'));
+      el.src = objectUrl;
+    });
+    const srcW = img.naturalWidth || img.width || 1;
+    const srcH = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(1, srcW, srcH));
+    const width = Math.max(1, Math.round(srcW * scale));
+    const height = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error('2D canvas context unavailable for on-device photo analysis.');
+    }
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    return { width, height, data: imageData.data };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 const CC0_QUICK_CHIPS = [
   'SUV',
@@ -163,6 +395,7 @@ export function ModelSourceModal({
   onRotateCustomModel,
   onResetPinPositions,
   onRemoveCustomModel,
+  onApplyBodyProfile,
 }: ModelSourceModalProps) {
   const defaultSketchfabQuery =
     `${vehicle.year} ${vehicle.make} ${vehicle.model}`.trim();
@@ -176,7 +409,29 @@ export function ModelSourceModal({
   const [confirmRemoveGlb, setConfirmRemoveGlb] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [activeTab, setActiveTab] = useState<ModelSourceTab>('cc0');
+  const [activeTab, setActiveTab] = useState<ModelSourceTab>('npu-photo');
+
+  // On-Device NPU / WebNN Photo-to-Twin state
+  const [npuCapability, setNpuCapability] =
+    useState<ComputeCapabilityReport | null>(null);
+  const [npuProbing, setNpuProbing] = useState(false);
+  const [npuDragActive, setNpuDragActive] = useState(false);
+  const [npuAnalyzing, setNpuAnalyzing] = useState(false);
+  const [npuError, setNpuError] = useState<string | null>(null);
+  const [npuNotice, setNpuNotice] = useState<string | null>(null);
+  const [npuPhotoName, setNpuPhotoName] = useState<string | null>(
+    vehicle.bodyProfile?.sourcePhotoName ?? null,
+  );
+  const [npuResult, setNpuResult] = useState<PhotoTwinAnalysisResult | null>(
+    null,
+  );
+  const [applyDetectedPaint, setApplyDetectedPaint] = useState(true);
+  const [profileDraft, setProfileDraft] = useState<BodyProfileParams>(() =>
+    getInitialDraftProfile(vehicle),
+  );
+  const [bridgeGuideOpen, setBridgeGuideOpen] = useState(false);
+  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState(false);
+  const npuFileInputRef = useRef<HTMLInputElement>(null);
 
   const [cc0Query, setCc0Query] = useState(defaultCc0Query);
   const [cc0Searching, setCc0Searching] = useState(false);
@@ -198,10 +453,60 @@ export function ModelSourceModal({
   const [copiedCli, setCopiedCli] = useState(false);
 
   const isMountedRef = useRef(true);
+  const latestBodyProfileRef = useRef<VehicleBodyProfile | undefined>(
+    vehicle.bodyProfile,
+  );
+  latestBodyProfileRef.current = vehicle.bodyProfile;
   const sessionRef = useRef(0);
+  const npuProbeSeqRef = useRef(0);
+  const npuAnalyzeSeqRef = useRef(0);
   const cc0SearchSeqRef = useRef(0);
   const sketchfabSearchSeqRef = useRef(0);
   const copyTimerRef = useRef<number | null>(null);
+  const bridgeCopyTimerRef = useRef<number | null>(null);
+
+  const runNpuProbe = useCallback(async () => {
+    const session = sessionRef.current;
+    const seq = ++npuProbeSeqRef.current;
+    setNpuProbing(true);
+    try {
+      const report = await probeComputeCapabilities();
+      if (
+        !isMountedRef.current ||
+        sessionRef.current !== session ||
+        npuProbeSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setNpuCapability(report);
+    } catch {
+      if (
+        !isMountedRef.current ||
+        sessionRef.current !== session ||
+        npuProbeSeqRef.current !== seq
+      ) {
+        return;
+      }
+      setNpuCapability({
+        preferredBackend: 'cpu-wasm',
+        label: 'On-Device CPU',
+        detail: 'Running local typed-array vision analysis inside your browser.',
+        hasWebNnNpu: false,
+        hasWebNnGpu: false,
+        hasWebGpu: false,
+        localBridgeOnline: false,
+        localBridgeDevices: [],
+      });
+    } finally {
+      if (
+        isMountedRef.current &&
+        sessionRef.current === session &&
+        npuProbeSeqRef.current === seq
+      ) {
+        setNpuProbing(false);
+      }
+    }
+  }, []);
 
   const importCarCliCommand = useMemo(() => {
     const slug = buildVehicleSlug(vehicle);
@@ -260,15 +565,23 @@ export function ModelSourceModal({
     return () => {
       isMountedRef.current = false;
       sessionRef.current += 1;
+      npuProbeSeqRef.current += 1;
+      npuAnalyzeSeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
+      }
+      if (bridgeCopyTimerRef.current !== null) {
+        window.clearTimeout(bridgeCopyTimerRef.current);
+        bridgeCopyTimerRef.current = null;
       }
     };
   }, []);
 
   useEffect(() => {
     sessionRef.current += 1;
+    npuProbeSeqRef.current += 1;
+    npuAnalyzeSeqRef.current += 1;
     cc0SearchSeqRef.current += 1;
     sketchfabSearchSeqRef.current += 1;
 
@@ -280,6 +593,21 @@ export function ModelSourceModal({
     setGlbNotice(null);
     setGlbUrlInput('');
     setConfirmRemoveGlb(false);
+
+    const initialProfile = latestBodyProfileRef.current;
+    setNpuDragActive(false);
+    setNpuAnalyzing(false);
+    setNpuError(null);
+    setNpuNotice(null);
+    setNpuResult(null);
+    setNpuPhotoName(initialProfile?.sourcePhotoName ?? null);
+    setApplyDetectedPaint(true);
+    setProfileDraft(
+      initialProfile
+        ? clampBodyProfileParams(initialProfile, vehicle.archetype)
+        : getDefaultProfileForVehicle(vehicle.archetype),
+    );
+    setCopiedBridgeCmd(false);
 
     setCc0Query(nextCc0);
     setCc0Error(null);
@@ -295,6 +623,7 @@ export function ModelSourceModal({
     setHasSearched(false);
     setCopiedCli(false);
 
+    void runNpuProbe();
     void runCc0Search(nextCc0);
   }, [
     vehicle.id,
@@ -302,6 +631,7 @@ export function ModelSourceModal({
     vehicle.make,
     vehicle.model,
     vehicle.archetype,
+    runNpuProbe,
     runCc0Search,
   ]);
 
@@ -528,6 +858,181 @@ export function ModelSourceModal({
       if (isMountedRef.current && sessionRef.current === session) {
         setCc0LoadingId(null);
       }
+    }
+  }
+
+  async function processNpuPhotoFile(file: File) {
+    const validType =
+      ALLOWED_PHOTO_MIME_RE.test(file.type) || ALLOWED_PHOTO_EXT_RE.test(file.name);
+    if (!validType) {
+      setNpuError('Please select a JPG, PNG, or WebP photo of your vehicle.');
+      return;
+    }
+    if (file.size > MAX_PHOTO_UPLOAD_BYTES) {
+      setNpuError('Photo exceeds the 15 MB on-device analysis limit.');
+      return;
+    }
+
+    const session = sessionRef.current;
+    const seq = ++npuAnalyzeSeqRef.current;
+    setNpuAnalyzing(true);
+    setNpuError(null);
+    setNpuNotice(null);
+
+    try {
+      let analysis: PhotoTwinAnalysisResult | null = null;
+      let fellBackFromBridge = false;
+
+      if (npuCapability?.localBridgeOnline) {
+        try {
+          analysis = await requestLocalNpuBridgeProfile(file);
+        } catch {
+          fellBackFromBridge = true;
+        }
+      }
+
+      if (!analysis) {
+        const rgba = await decodeImageFileToRgba(file);
+        if (
+          !isMountedRef.current ||
+          sessionRef.current !== session ||
+          npuAnalyzeSeqRef.current !== seq
+        ) {
+          return;
+        }
+        analysis = await analyzeCarPhotoToTwinProfile(rgba, {
+          hintArchetype: vehicle.archetype,
+          preferredBackend: npuCapability?.preferredBackend,
+        });
+      }
+
+      if (
+        !isMountedRef.current ||
+        sessionRef.current !== session ||
+        npuAnalyzeSeqRef.current !== seq
+      ) {
+        return;
+      }
+
+      setNpuResult(analysis);
+      setNpuPhotoName(file.name);
+      setProfileDraft(clampBodyProfileParams(analysis.profile, vehicle.archetype));
+      setNpuNotice(
+        fellBackFromBridge
+          ? `Local bridge unavailable; analyzed "${file.name}" in-browser via ${formatBackendBadgeLabel(analysis.backendUsed)}.`
+          : `Extracted proportions from "${file.name}" via ${formatBackendBadgeLabel(analysis.backendUsed)} (${Math.round(analysis.elapsedMs)} ms).`,
+      );
+    } catch (error) {
+      if (
+        isMountedRef.current &&
+        sessionRef.current === session &&
+        npuAnalyzeSeqRef.current === seq
+      ) {
+        setNpuError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to analyze car photo on-device.',
+        );
+      }
+    } finally {
+      if (
+        isMountedRef.current &&
+        sessionRef.current === session &&
+        npuAnalyzeSeqRef.current === seq
+      ) {
+        setNpuAnalyzing(false);
+      }
+      if (npuFileInputRef.current) {
+        npuFileInputRef.current.value = '';
+      }
+    }
+  }
+
+  function handleNpuPhotoInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (file && !npuAnalyzing) {
+      void processNpuPhotoFile(file);
+    }
+  }
+
+  function handleNpuDragOver(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    if (!npuAnalyzing) {
+      setNpuDragActive(true);
+    }
+  }
+
+  function handleNpuDragLeave(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setNpuDragActive(false);
+  }
+
+  function handleNpuDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setNpuDragActive(false);
+    if (npuAnalyzing) return;
+    const file = event.dataTransfer.files?.[0];
+    if (file) {
+      void processNpuPhotoFile(file);
+    }
+  }
+
+  function handleSliderChange(key: TuneSliderKey, rawValue: string) {
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed)) return;
+    setProfileDraft((prev) =>
+      clampBodyProfileParams({ ...prev, [key]: parsed }, vehicle.archetype),
+    );
+  }
+
+  function handleApplyNpuProfile() {
+    const clamped = clampBodyProfileParams(profileDraft, vehicle.archetype);
+    const nextProfile: VehicleBodyProfile = {
+      ...clamped,
+      sourcePhotoName: npuPhotoName ?? undefined,
+      fittedAt: new Date().toISOString(),
+      backendUsed:
+        npuResult?.backendUsed ??
+        npuCapability?.preferredBackend ??
+        'manual-sliders',
+    };
+    const nextPaint =
+      applyDetectedPaint && npuResult ? npuResult.dominantPaintHex : undefined;
+    onApplyBodyProfile(nextProfile, nextPaint);
+    onClose();
+  }
+
+  function handleResetDefaultProportions() {
+    const defaults = getDefaultProfileForVehicle(vehicle.archetype);
+    setProfileDraft(defaults);
+    setNpuResult(null);
+    setNpuPhotoName(null);
+    setNpuError(null);
+    onApplyBodyProfile(null);
+    setNpuNotice(
+      `Restored default ${vehicle.archetype.toUpperCase()} lofted bodywork proportions.`,
+    );
+  }
+
+  async function handleCopyBridgeCommands() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(LOCAL_NPU_BRIDGE_COMMANDS);
+        if (isMountedRef.current) {
+          setCopiedBridgeCmd(true);
+          if (bridgeCopyTimerRef.current !== null) {
+            window.clearTimeout(bridgeCopyTimerRef.current);
+          }
+          bridgeCopyTimerRef.current = window.setTimeout(() => {
+            if (isMountedRef.current) {
+              setCopiedBridgeCmd(false);
+            }
+            bridgeCopyTimerRef.current = null;
+          }, 2000);
+        }
+      }
+    } catch {
+      // Ignore clipboard failures in restricted browser contexts
     }
   }
 
@@ -841,14 +1346,16 @@ export function ModelSourceModal({
             )}
           </section>
 
-          {/* Section 3: 3-Tab Real Car 3D Sources Hub */}
+          {/* Section 3: 4-Tab Real Car 3D Sources Hub */}
           <section className="model-section" aria-label="Real Car 3D Sources">
             <div className="model-section-head">
               <h3 className="model-section-title">
                 <Globe size={15} aria-hidden="true" />
                 3. Real Car 3D Sources
               </h3>
-              <span className="model-hint-badge">CC0 · Photo-to-3D · Sketchfab</span>
+              <span className="model-hint-badge">
+                On-Device NPU · CC0 · Photo-to-3D · Sketchfab
+              </span>
             </div>
 
             <div
@@ -856,6 +1363,21 @@ export function ModelSourceModal({
               role="tablist"
               aria-label="Real car 3D model sources"
             >
+              <button
+                type="button"
+                role="tab"
+                id="source-tab-npu-photo"
+                aria-selected={activeTab === 'npu-photo'}
+                aria-controls="source-panel-npu-photo"
+                className={`model-source-tab ${
+                  activeTab === 'npu-photo' ? 'is-active' : ''
+                }`}
+                onClick={() => setActiveTab('npu-photo')}
+              >
+                <Zap size={14} aria-hidden="true" />
+                <span>On-Device Photo Twin (NPU)</span>
+              </button>
+
               <button
                 type="button"
                 role="tab"
@@ -901,6 +1423,315 @@ export function ModelSourceModal({
                 <span>Sketchfab Preview</span>
               </button>
             </div>
+
+            {/* Tab 0: On-Device Photo Twin (NPU / WebNN / OpenVINO) */}
+            {activeTab === 'npu-photo' && (
+              <div
+                id="source-panel-npu-photo"
+                role="tabpanel"
+                aria-labelledby="source-tab-npu-photo"
+                className="model-tab-panel"
+              >
+                <p className="model-section-copy">
+                  Fit Torqrix&apos;s lofted 3D bodywork and metallic PBR paint
+                  from a local side-profile photo — <strong>100% on-device</strong>,
+                  zero cloud upload, zero paywall, and only tiny numeric ratios
+                  saved in storage.
+                </p>
+
+                {/* Live Accelerator Status Bar */}
+                <div className="npu-status-bar" role="status" aria-live="polite">
+                  <div className="npu-status-meta">
+                    <span
+                      className={`npu-badge ${
+                        npuCapability &&
+                        npuCapability.preferredBackend !== 'cpu-wasm'
+                          ? 'npu-badge--accelerated'
+                          : ''
+                      }`}
+                    >
+                      <Zap size={12} aria-hidden="true" />
+                      <span>
+                        {npuProbing && !npuCapability
+                          ? 'Probing accelerator...'
+                          : (npuCapability?.label ?? 'On-Device CPU')}
+                      </span>
+                    </span>
+                    <span className="npu-status-detail">
+                      {npuCapability?.detail ??
+                        'Checking local Intel OpenVINO NPU bridge, WebNN, and WebGPU...'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary-btn npu-recheck-btn"
+                    onClick={() => void runNpuProbe()}
+                    disabled={npuProbing}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>{npuProbing ? 'Checking...' : 'Recheck'}</span>
+                  </button>
+                </div>
+
+                {/* Photo Upload Dropzone */}
+                <div
+                  className={`npu-photo-dropzone ${
+                    npuDragActive ? 'is-drag-active' : ''
+                  } ${npuAnalyzing ? 'is-busy' : ''}`}
+                  onDragOver={handleNpuDragOver}
+                  onDragLeave={handleNpuDragLeave}
+                  onDrop={handleNpuDrop}
+                >
+                  <input
+                    ref={npuFileInputRef}
+                    id={`npu-photo-input-${vehicle.id}`}
+                    className="receipt-file-input"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleNpuPhotoInputChange}
+                    disabled={npuAnalyzing}
+                  />
+                  <Camera
+                    size={22}
+                    className="glb-dropzone-icon"
+                    aria-hidden="true"
+                  />
+                  <div className="glb-dropzone-text">
+                    <strong>
+                      {npuAnalyzing
+                        ? 'Analyzing car silhouette & paint on-device...'
+                        : 'Drop a side-profile car photo here (JPG, PNG, WebP)'}
+                    </strong>
+                    <span>
+                      Processed locally in memory · photo bytes are never stored
+                      in localStorage or sent to external servers
+                    </span>
+                  </div>
+                  <label
+                    htmlFor={`npu-photo-input-${vehicle.id}`}
+                    className={`secondary-btn ${
+                      npuAnalyzing ? 'is-disabled' : ''
+                    }`}
+                  >
+                    Choose Car Photo
+                  </label>
+                </div>
+
+                {npuError && (
+                  <p
+                    className="inline-feedback inline-feedback--error"
+                    role="alert"
+                  >
+                    <AlertCircle size={14} aria-hidden="true" />
+                    {npuError}
+                  </p>
+                )}
+
+                {npuNotice && (
+                  <p
+                    className="inline-feedback inline-feedback--ok"
+                    role="status"
+                  >
+                    <CheckCircle2 size={14} aria-hidden="true" />
+                    {npuNotice}
+                  </p>
+                )}
+
+                {/* Extracted Photo-Twin Analysis Summary */}
+                {npuResult && (
+                  <div className="npu-result-card">
+                    <div className="npu-result-grid">
+                      <div className="npu-result-stat">
+                        <span className="npu-result-label">Inferred Shape</span>
+                        <strong className="npu-result-value">
+                          {npuResult.inferredArchetype.toUpperCase()}
+                        </strong>
+                      </div>
+                      <div className="npu-result-stat">
+                        <span className="npu-result-label">Confidence</span>
+                        <strong className="npu-result-value">
+                          {Math.round(npuResult.confidence * 100)}%
+                        </strong>
+                      </div>
+                      <div className="npu-result-stat">
+                        <span className="npu-result-label">Detected Paint</span>
+                        <span className="npu-paint-readout">
+                          <span
+                            className="npu-paint-chip"
+                            style={
+                              {
+                                '--detected-paint': npuResult.dominantPaintHex,
+                              } as CSSProperties
+                            }
+                            aria-hidden="true"
+                          />
+                          <code className="npu-paint-hex">
+                            {npuResult.dominantPaintHex}
+                          </code>
+                        </span>
+                      </div>
+                      <div className="npu-result-stat">
+                        <span className="npu-result-label">Backend</span>
+                        <span className="npu-badge npu-badge--compact">
+                          {formatBackendBadgeLabel(npuResult.backendUsed)} ·{' '}
+                          {Math.round(npuResult.elapsedMs)} ms
+                        </span>
+                      </div>
+                    </div>
+
+                    <label className="npu-paint-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={applyDetectedPaint}
+                        onChange={(e) =>
+                          setApplyDetectedPaint(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Apply detected paint color ({npuResult.dominantPaintHex}
+                        ) to vehicle
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                {/* Interactive Fine-Tune Sliders */}
+                <div className="npu-sliders-panel">
+                  <div className="npu-sliders-head">
+                    <span className="npu-sliders-title">
+                      <Sliders size={14} aria-hidden="true" />
+                      Fine-Tune Lofted Bodywork Proportions
+                    </span>
+                    {vehicle.bodyProfile && (
+                      <span className="sketchfab-meta-pill">
+                        Custom Profile Active
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="npu-slider-grid">
+                    {NPU_TUNE_SLIDERS.map((slider) => {
+                      const val = profileDraft[slider.key];
+                      return (
+                        <label
+                          key={slider.key}
+                          className="npu-slider-row"
+                          htmlFor={`npu-slider-${vehicle.id}-${slider.key}`}
+                        >
+                          <span className="npu-slider-label-row">
+                            <span className="npu-slider-name">
+                              {slider.label}
+                            </span>
+                            <span className="npu-slider-val">
+                              {slider.formatValue(val)}
+                            </span>
+                          </span>
+                          <input
+                            id={`npu-slider-${vehicle.id}-${slider.key}`}
+                            className="npu-slider-input"
+                            type="range"
+                            min={slider.min}
+                            max={slider.max}
+                            step={slider.step}
+                            value={val}
+                            onChange={(e) =>
+                              handleSliderChange(slider.key, e.target.value)
+                            }
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="npu-action-row">
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={handleApplyNpuProfile}
+                      disabled={npuAnalyzing}
+                    >
+                      <Check size={14} aria-hidden="true" />
+                      <span>Apply to 3D Twin</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={handleResetDefaultProportions}
+                      disabled={npuAnalyzing}
+                    >
+                      <RotateCcw size={14} aria-hidden="true" />
+                      <span>Reset Default Proportions</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Collapsible Optional Local Intel OpenVINO NPU Bridge Card */}
+                <div className="npu-bridge-panel">
+                  <button
+                    type="button"
+                    className="npu-bridge-toggle"
+                    aria-expanded={bridgeGuideOpen}
+                    onClick={() => setBridgeGuideOpen((open) => !open)}
+                  >
+                    <span className="npu-bridge-toggle-title">
+                      {bridgeGuideOpen ? (
+                        <ChevronDown size={15} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={15} aria-hidden="true" />
+                      )}
+                      <Terminal size={14} aria-hidden="true" />
+                      <span>
+                        Run Local Intel NPU Bridge (Optional — Windows 11)
+                      </span>
+                    </span>
+                    <span className="sketchfab-meta-pill">
+                      {npuCapability?.localBridgeOnline
+                        ? `Online (${npuCapability.localBridgeDevices.join(', ') || 'CPU'})`
+                        : '127.0.0.1:8765'}
+                    </span>
+                  </button>
+
+                  {bridgeGuideOpen && (
+                    <div className="npu-bridge-body">
+                      <p className="photo3d-step-copy">
+                        Offload contour extraction to your local Intel Core
+                        Ultra NPU or Arc iGPU via OpenVINO on loopback{' '}
+                        <code>127.0.0.1:8765</code> (never exposed to LAN):
+                      </p>
+                      <div className="photo3d-cli-box">
+                        <div className="photo3d-cli-header">
+                          <span className="photo3d-cli-label">
+                            <Terminal size={13} aria-hidden="true" />
+                            Windows 11 PowerShell / Terminal
+                          </span>
+                          <button
+                            type="button"
+                            className="secondary-btn photo3d-copy-btn"
+                            onClick={() => void handleCopyBridgeCommands()}
+                          >
+                            {copiedBridgeCmd ? (
+                              <>
+                                <Check size={13} aria-hidden="true" />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy size={13} aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <pre className="photo3d-cli-code">
+                          <code>{LOCAL_NPU_BRIDGE_COMMANDS}</code>
+                        </pre>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Tab 1: Free CC0 Cars */}
             {activeTab === 'cc0' && (

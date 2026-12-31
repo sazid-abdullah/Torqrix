@@ -160,6 +160,7 @@ export function App() {
   const selectPart = useGarageStore((s) => s.selectPart);
   const setVehicleCustomModel = useGarageStore((s) => s.setVehicleCustomModel);
   const setVehicleRenderSource = useGarageStore((s) => s.setVehicleRenderSource);
+  const updateVehicleBodyProfile = useGarageStore((s) => s.updateVehicleBodyProfile);
   const rotateVehicleCustomModel = useGarageStore((s) => s.rotateVehicleCustomModel);
   const updatePartAnchor = useGarageStore((s) => s.updatePartAnchor);
   const resetPartAnchors = useGarageStore((s) => s.resetPartAnchors);
@@ -1201,6 +1202,9 @@ export function App() {
           onResetPinPositions={() => resetPartAnchors(activeVehicle.id)}
           onRemoveCustomModel={() =>
             setVehicleCustomModel(activeVehicle.id, null, 'procedural')
+          }
+          onApplyBodyProfile={(profile, nextPaintColor) =>
+            updateVehicleBodyProfile(activeVehicle.id, profile, nextPaintColor)
           }
         />
       )}

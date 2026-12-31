@@ -102,6 +102,21 @@ export interface VehicleDimensions {
   wheelRadiusM: number;
 }
 
+export interface VehicleBodyProfile {
+  hoodHeightRatio: number;
+  hoodLengthRatio: number;
+  roofHeightRatio: number;
+  cabinLengthRatio: number;
+  windshieldRake: number;
+  rearSlope: number;
+  fenderFlare: number;
+  noseTaper: number;
+  groundClearanceRatio: number;
+  sourcePhotoName?: string;
+  fittedAt?: string;
+  backendUsed?: string;
+}
+
 export interface Vehicle {
   id: string;
   year: number;
@@ -119,6 +134,7 @@ export interface Vehicle {
   parts: VehiclePart[];
   customModel?: VehicleCustomModelMeta;
   renderSource?: VehicleRenderSource;
+  bodyProfile?: VehicleBodyProfile;
 }
 
 export interface CarProfileInput {

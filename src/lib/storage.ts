@@ -11,6 +11,7 @@ import type {
   PartZone,
   ServiceActionType,
   Vehicle,
+  VehicleBodyProfile,
   VehicleCustomModelMeta,
   VehicleDimensions,
   VehiclePart,
@@ -66,6 +67,25 @@ const VALID_ROTATIONS_Y = new Set<ModelRotationYDeg>([0, 90, 180, 270]);
 const VALID_RENDER_SOURCES = new Set<VehicleRenderSource>(['procedural', 'custom']);
 const SKETCHFAB_UID_STORAGE_RE = /^[a-f0-9]{16,64}$/i;
 const HTTPS_URL_RE = /^https:\/\//i;
+const DATA_URL_RE = /^data:/i;
+
+const BODY_PROFILE_STORAGE_SPEC = {
+  hoodHeightRatio: { min: 0.45, max: 0.85, fallback: 0.56 },
+  hoodLengthRatio: { min: 0.18, max: 0.42, fallback: 0.3 },
+  roofHeightRatio: { min: 0.85, max: 1.12, fallback: 1.0 },
+  cabinLengthRatio: { min: 0.34, max: 0.68, fallback: 0.5 },
+  windshieldRake: { min: 0.15, max: 0.55, fallback: 0.3 },
+  rearSlope: { min: 0.08, max: 0.65, fallback: 0.28 },
+  fenderFlare: { min: 0.0, max: 1.0, fallback: 0.45 },
+  noseTaper: { min: 0.06, max: 0.32, fallback: 0.16 },
+  groundClearanceRatio: { min: 0.7, max: 1.4, fallback: 1.0 },
+} as const;
+
+type BodyProfileNumericKey = keyof typeof BODY_PROFILE_STORAGE_SPEC;
+
+const BODY_PROFILE_NUMERIC_KEYS = Object.keys(
+  BODY_PROFILE_STORAGE_SPEC,
+) as BodyProfileNumericKey[];
 
 const memoryStore = new Map<string, string>();
 
@@ -309,6 +329,59 @@ function validateCustomModel(raw: unknown): VehicleCustomModelMeta | undefined {
   };
 }
 
+function asOptionalSafeMetaString(
+  value: unknown,
+  maxLength: number,
+): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || DATA_URL_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed.slice(0, maxLength);
+}
+
+function validateBodyProfile(raw: unknown): VehicleBodyProfile | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+
+  let validNumericCount = 0;
+  for (const key of BODY_PROFILE_NUMERIC_KEYS) {
+    if (isFiniteNumber(raw[key])) {
+      validNumericCount += 1;
+    }
+  }
+  if (validNumericCount === 0) {
+    return undefined;
+  }
+
+  const clampField = (key: BodyProfileNumericKey): number => {
+    const spec = BODY_PROFILE_STORAGE_SPEC[key];
+    const candidate = raw[key];
+    const num = isFiniteNumber(candidate) ? candidate : spec.fallback;
+    const clamped = Math.min(spec.max, Math.max(spec.min, num));
+    return Math.round(clamped * 10000) / 10000;
+  };
+
+  return {
+    hoodHeightRatio: clampField('hoodHeightRatio'),
+    hoodLengthRatio: clampField('hoodLengthRatio'),
+    roofHeightRatio: clampField('roofHeightRatio'),
+    cabinLengthRatio: clampField('cabinLengthRatio'),
+    windshieldRake: clampField('windshieldRake'),
+    rearSlope: clampField('rearSlope'),
+    fenderFlare: clampField('fenderFlare'),
+    noseTaper: clampField('noseTaper'),
+    groundClearanceRatio: clampField('groundClearanceRatio'),
+    sourcePhotoName: asOptionalSafeMetaString(raw.sourcePhotoName, 160),
+    fittedAt: asOptionalSafeMetaString(raw.fittedAt, 64),
+    backendUsed: asOptionalSafeMetaString(raw.backendUsed, 64),
+  };
+}
+
 function validateVehicle(raw: unknown): Vehicle | null {
   if (!isRecord(raw)) {
     return null;
@@ -345,6 +418,7 @@ function validateVehicle(raw: unknown): Vehicle | null {
   }
 
   const customModel = validateCustomModel(raw.customModel);
+  const bodyProfile = validateBodyProfile(raw.bodyProfile);
   const rawRenderSource =
     typeof raw.renderSource === 'string' &&
     VALID_RENDER_SOURCES.has(raw.renderSource as VehicleRenderSource)
@@ -370,6 +444,7 @@ function validateVehicle(raw: unknown): Vehicle | null {
     parts,
     customModel,
     renderSource,
+    bodyProfile,
   };
 }
 

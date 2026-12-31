@@ -1,0 +1,5 @@
+# Optional dependencies for Torqrix local OpenVINO NPU / iGPU vision bridge.
+# Install with: pip install -r scripts/requirements-npu.txt
+openvino>=2024.4
+numpy>=1.26
+pillow>=10.4

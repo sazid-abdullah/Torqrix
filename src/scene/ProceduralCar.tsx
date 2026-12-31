@@ -4,10 +4,14 @@ import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { Vehicle, VehiclePart, ViewMode } from '../types/vehicle';
 import {
-  buildSculptedBodyGeometries,
-  computeSculptedCarMetrics,
-  disposeSculptedBodyGeometries,
-} from './carBodyGeometry';
+  createAutomotiveTexturePack,
+  disposeAutomotiveTexturePack,
+} from './automotivePbrTextures';
+import {
+  buildLoftedCarGeometries,
+  computeLoftedCarMetrics,
+  disposeLoftedCarGeometries,
+} from './carSurfaceLoft';
 import {
   ARCHETYPE_PROPORTIONS,
   SCENE_PALETTE,
@@ -37,6 +41,9 @@ interface MaterialSpec {
   clearcoat?: number;
   clearcoatRoughness?: number;
   envMapIntensity?: number;
+  normalMap?: THREE.DataTexture;
+  normalScale?: THREE.Vector2;
+  roughnessMap?: THREE.DataTexture;
   transparent?: boolean;
   opacity?: number;
   depthWrite?: boolean;
@@ -125,6 +132,7 @@ interface WheelAssemblyProps {
   width: number;
   isLeft: boolean;
   isXray: boolean;
+  tireTreadBumpMap: THREE.DataTexture;
   visual?: PartVisualState;
   events: Record<string, unknown>;
 }
@@ -138,6 +146,7 @@ function WheelAssembly({
   width,
   isLeft,
   isXray,
+  tireTreadBumpMap,
   visual,
   events,
 }: WheelAssemblyProps) {
@@ -167,6 +176,8 @@ function WheelAssembly({
           emissiveIntensity={emissiveIntensity}
           roughness={0.86}
           metalness={0.06}
+          bumpMap={!isXray ? tireTreadBumpMap : undefined}
+          bumpScale={0.018}
           transparent={isXray}
           opacity={isXray ? 0.16 : 1}
           depthWrite={!isXray}
@@ -315,11 +326,22 @@ export function ProceduralCar({
   onHoverPart,
   onUnhoverPart,
 }: ProceduralCarProps) {
-  const { dimensions, archetype, paintColor, odometerKm, parts } = vehicle;
+  const { dimensions, archetype, paintColor, odometerKm, parts, bodyProfile } = vehicle;
   const props = ARCHETYPE_PROPORTIONS[archetype];
 
-  const sculpted = useMemo(
-    () => buildSculptedBodyGeometries(archetype, dimensions),
+  const bpHoodHeight = bodyProfile?.hoodHeightRatio;
+  const bpHoodLength = bodyProfile?.hoodLengthRatio;
+  const bpRoofHeight = bodyProfile?.roofHeightRatio;
+  const bpCabinLength = bodyProfile?.cabinLengthRatio;
+  const bpWindshieldRake = bodyProfile?.windshieldRake;
+  const bpRearSlope = bodyProfile?.rearSlope;
+  const bpFenderFlare = bodyProfile?.fenderFlare;
+  const bpNoseTaper = bodyProfile?.noseTaper;
+  const bpGroundClearance = bodyProfile?.groundClearanceRatio;
+
+  const lofted = useMemo(
+    () => buildLoftedCarGeometries(archetype, dimensions, bodyProfile),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       archetype,
       dimensions.lengthM,
@@ -328,17 +350,27 @@ export function ProceduralCar({
       dimensions.wheelbaseM,
       dimensions.wheelRadiusM,
       dimensions.groundClearanceM,
+      bpHoodHeight,
+      bpHoodLength,
+      bpRoofHeight,
+      bpCabinLength,
+      bpWindshieldRake,
+      bpRearSlope,
+      bpFenderFlare,
+      bpNoseTaper,
+      bpGroundClearance,
     ],
   );
 
   useEffect(() => {
     return () => {
-      disposeSculptedBodyGeometries(sculpted);
+      disposeLoftedCarGeometries(lofted);
     };
-  }, [sculpted]);
+  }, [lofted]);
 
   const metrics = useMemo(
-    () => computeSculptedCarMetrics(archetype, dimensions),
+    () => computeLoftedCarMetrics(archetype, dimensions, bodyProfile),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       archetype,
       dimensions.lengthM,
@@ -347,8 +379,28 @@ export function ProceduralCar({
       dimensions.wheelbaseM,
       dimensions.wheelRadiusM,
       dimensions.groundClearanceM,
+      bpHoodHeight,
+      bpHoodLength,
+      bpRoofHeight,
+      bpCabinLength,
+      bpWindshieldRake,
+      bpRearSlope,
+      bpFenderFlare,
+      bpNoseTaper,
+      bpGroundClearance,
     ],
   );
+
+  const textures = useMemo(() => createAutomotiveTexturePack(), []);
+
+  useEffect(() => {
+    return () => {
+      disposeAutomotiveTexturePack(textures);
+    };
+  }, [textures]);
+
+  const paintNormalScale = useMemo(() => new THREE.Vector2(0.14, 0.14), []);
+  const grilleNormalScale = useMemo(() => new THREE.Vector2(0.55, 0.55), []);
 
   const partByMeshKey = useMemo(() => {
     const map = new Map<string, VehiclePart>();
@@ -397,8 +449,6 @@ export function ProceduralCar({
     cabinW,
     roofW,
     beltY,
-    hoodY,
-    hoodFrontY,
     roofY,
     greenhouseH,
     lowerBodyH,
@@ -408,12 +458,15 @@ export function ProceduralCar({
     cabinRearZ,
     noseFrontZ,
     tailRearZ,
-    hoodLength,
     hoodCenterZ,
-    hoodSlopeX,
     pickupBedFloorY,
     cabinFloorY,
+    frontNoseHalfW,
+    rearTailHalfW,
   } = metrics;
+
+  const frontFasciaW = Math.max(0.75, Math.min(bodyW, frontNoseHalfW * 2));
+  const rearFasciaW = Math.max(0.75, Math.min(bodyW, rearTailHalfW * 2));
 
   const roofLength = Math.max(0.55, roofFrontZ - roofRearZ);
   const roofCenterZ = (roofFrontZ + roofRearZ) / 2;
@@ -538,15 +591,19 @@ export function ProceduralCar({
         depthWrite: false,
       };
     }
+    const usePaintPbr = clearcoat > 0.5;
     return {
       color: visual?.tintHex ?? baseColor,
       emissive: visual?.emissiveHex ?? SCENE_PALETTE.emissiveNone,
       emissiveIntensity: visual?.emissiveIntensity ?? 0,
       metalness,
-      roughness,
+      roughness: usePaintPbr ? Math.min(0.42, roughness + 0.08) : roughness,
       clearcoat,
-      clearcoatRoughness: clearcoat > 0.5 ? 0.12 : 0.45,
-      envMapIntensity: clearcoat > 0.5 ? 1.25 : 0.85,
+      clearcoatRoughness: usePaintPbr ? 0.12 : 0.45,
+      envMapIntensity: usePaintPbr ? 1.25 : 0.85,
+      normalMap: usePaintPbr ? textures.paintNormalMap : undefined,
+      normalScale: usePaintPbr ? paintNormalScale : undefined,
+      roughnessMap: usePaintPbr ? textures.paintRoughnessMap : undefined,
     };
   }
 
@@ -592,7 +649,7 @@ export function ProceduralCar({
     { meshKey: 'wheel_rr', pos: [-wheelTrackX, wr, zRearAxle], isLeft: false },
   ];
 
-  // Automotive clearcoat physical material for sculpted chassis & painted pillars
+  // Automotive clearcoat physical material for lofted chassis & painted pillars
   const shellMaterialProps = isXray
     ? {
         color: SCENE_PALETTE.xrayGhostShell,
@@ -607,13 +664,17 @@ export function ProceduralCar({
     : {
         color: paintColor,
         metalness: 0.42,
-        roughness: 0.28,
+        roughness: 0.36,
         clearcoat: 1,
         clearcoatRoughness: 0.12,
         envMapIntensity: 1.25,
+        normalMap: textures.paintNormalMap,
+        normalScale: paintNormalScale,
+        roughnessMap: textures.paintRoughnessMap,
       };
 
   const brakeVisual = getPartAndVisual('ext_brakes').visual;
+  const grilleVisual = getPartAndVisual('ext_grille').visual;
   const headlightVisual = getPartAndVisual('ext_headlights').visual;
   const taillightVisual = getPartAndVisual('ext_taillights').visual;
   const windshieldVisual = getPartAndVisual('ext_windshield').visual;
@@ -621,12 +682,12 @@ export function ProceduralCar({
   return (
     <group name="torqrix_vehicle_root">
       {/* ═══════════════════════════════════════════════════════════════════
-          SCULPTED CONTINUOUS ARCHETYPE BODY SHELL & WHEEL-ARCH CLADDING
+          3D MULTI-STATION LOFTED BODY SHELL & WHEEL-ARCH CLADDING
       ═══════════════════════════════════════════════════════════════════ */}
       <group name="structural_chassis">
-        {/* Continuous beveled lower body with semicircular front & rear wheel arches */}
+        {/* Continuous compound-curved lofted lower body with semicircular wheel arches */}
         <mesh
-          geometry={sculpted.lowerBodyGeo}
+          geometry={lofted.lowerBodyGeo}
           castShadow={!isXray}
           receiveShadow={!isXray}
         >
@@ -634,9 +695,9 @@ export function ProceduralCar({
           {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={22} />}
         </mesh>
 
-        {/* Wheel-arch flare rings & lower rocker sill cladding */}
+        {/* Wheel-arch lip flares & lower rocker sill cladding hugging the lofted flanks */}
         <mesh
-          geometry={sculpted.fenderArchTrimGeo}
+          geometry={lofted.fenderCladdingGeo}
           castShadow={!isXray}
           receiveShadow={!isXray}
         >
@@ -754,11 +815,11 @@ export function ProceduralCar({
           </mesh>
         )}
 
-        {/* Sculpted beveled greenhouse canopy & structural pillars (hidden in interior cutaway) */}
+        {/* Compound-curved lofted greenhouse canopy & structural pillars (hidden in interior cutaway) */}
         {!isInterior && (
           <group name="greenhouse_structure">
             <mesh
-              geometry={sculpted.upperCabinGeo}
+              geometry={lofted.upperCabinGeo}
               castShadow={!isXray}
               receiveShadow={!isXray}
             >
@@ -846,25 +907,15 @@ export function ProceduralCar({
           EXTERIOR PARTS (19 CLICKABLE MESH GROUPS)
       ═══════════════════════════════════════════════════════════════════ */}
       <group name="exterior_parts">
-        {/* 1. ext_hood */}
+        {/* 1. ext_hood (compound-curved lofted hood panel skin matching front deck) */}
         <group name="ext_hood" {...bindEvents('ext_hood', exteriorInteractive)}>
           <mesh
-            position={[0, (hoodY + hoodFrontY) / 2 + 0.012, hoodCenterZ]}
-            rotation={[hoodSlopeX, 0, 0]}
+            geometry={lofted.hoodPanelGeo}
             castShadow={!isXray}
             receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.84, 0.038, hoodLength * 0.96]} />
             <meshPhysicalMaterial {...bodyMat('ext_hood')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
-          </mesh>
-          {/* Sculpted center power-dome hood crest */}
-          <mesh
-            position={[0, (hoodY + hoodFrontY) / 2 + 0.032, hoodCenterZ - 0.02]}
-            rotation={[hoodSlopeX, 0, 0]}
-          >
-            <boxGeometry args={[bodyW * 0.44, 0.022, hoodLength * 0.72]} />
-            <meshPhysicalMaterial {...bodyMat('ext_hood')} />
           </mesh>
         </group>
 
@@ -875,13 +926,13 @@ export function ProceduralCar({
             castShadow={!isXray}
             receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.84, lowerBodyH * 0.36, 0.072]} />
+            <boxGeometry args={[frontFasciaW * 0.88, lowerBodyH * 0.36, 0.072]} />
             <meshPhysicalMaterial {...bodyMat('ext_front_bumper')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
           {/* Lower aerodynamic front chin splitter */}
           <mesh position={[0, gc + 0.044, frontFasciaZ - 0.026]}>
-            <boxGeometry args={[bodyW * 0.8, 0.046, 0.076]} />
+            <boxGeometry args={[frontFasciaW * 0.84, 0.046, 0.076]} />
             <meshPhysicalMaterial
               {...bodyMat('ext_front_bumper', SCENE_PALETTE.trimDark, 0.22, 0.65, 0.15)}
             />
@@ -889,7 +940,7 @@ export function ProceduralCar({
           {/* Recessed lower bumper intake opening */}
           {!isXray && (
             <mesh position={[0, gc + lowerBodyH * 0.21, frontFasciaZ + 0.005]}>
-              <boxGeometry args={[bodyW * 0.44, lowerBodyH * 0.14, 0.012]} />
+              <boxGeometry args={[frontFasciaW * 0.48, lowerBodyH * 0.14, 0.012]} />
               <meshStandardMaterial
                 color={SCENE_PALETTE.grilleDark}
                 roughness={0.72}
@@ -906,25 +957,42 @@ export function ProceduralCar({
             castShadow={!isXray}
             receiveShadow={!isXray}
           >
-            <boxGeometry args={[bodyW * 0.84, lowerBodyH * 0.36, 0.072]} />
+            <boxGeometry args={[rearFasciaW * 0.88, lowerBodyH * 0.36, 0.072]} />
             <meshPhysicalMaterial {...bodyMat('ext_rear_bumper')} />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
           {/* Lower matte rear diffuser */}
           <mesh position={[0, gc + 0.048, rearFasciaZ + 0.024]}>
-            <boxGeometry args={[bodyW * 0.78, 0.056, 0.074]} />
+            <boxGeometry args={[rearFasciaW * 0.82, 0.056, 0.074]} />
             <meshPhysicalMaterial
               {...bodyMat('ext_rear_bumper', SCENE_PALETTE.trimDark, 0.2, 0.72, 0.12)}
             />
           </mesh>
         </group>
 
-        {/* 4. ext_grille */}
+        {/* 4. ext_grille (procedural hexagonal honeycomb PBR mesh) */}
         <group name="ext_grille" {...bindEvents('ext_grille', exteriorInteractive)}>
           <mesh position={[0, gc + lowerBodyH * 0.6, frontFasciaZ - 0.006]}>
-            <boxGeometry args={[bodyW * 0.44, lowerBodyH * 0.24, 0.042]} />
+            <boxGeometry args={[frontFasciaW * 0.46, lowerBodyH * 0.24, 0.042]} />
             <meshPhysicalMaterial
-              {...bodyMat('ext_grille', SCENE_PALETTE.grilleDark, 0.45, 0.38, 0.35)}
+              color={
+                isXray
+                  ? (grilleVisual?.tintHex ?? SCENE_PALETTE.xrayGhostShell)
+                  : (grilleVisual?.tintHex ?? SCENE_PALETTE.envOverheadSoftbox)
+              }
+              emissive={grilleVisual?.emissiveHex ?? SCENE_PALETTE.emissiveNone}
+              emissiveIntensity={grilleVisual?.emissiveIntensity ?? 0}
+              map={!isXray ? textures.grilleMap : undefined}
+              normalMap={!isXray ? textures.grilleNormalMap : undefined}
+              normalScale={!isXray ? grilleNormalScale : undefined}
+              metalness={isXray ? 0.15 : 0.48}
+              roughness={isXray ? 0.4 : 0.42}
+              clearcoat={isXray ? 0 : 0.3}
+              clearcoatRoughness={0.35}
+              envMapIntensity={isXray ? 0.55 : 0.95}
+              transparent={isXray}
+              opacity={isXray ? 0.16 : 1}
+              depthWrite={!isXray}
             />
             {isXray && <Edges color={SCENE_PALETTE.xrayWire} threshold={20} />}
           </mesh>
@@ -935,7 +1003,7 @@ export function ProceduralCar({
                 key={idx}
                 position={[0, gc + lowerBodyH * 0.6 + dy, frontFasciaZ + 0.018]}
               >
-                <boxGeometry args={[bodyW * 0.4, 0.012, 0.012]} />
+                <boxGeometry args={[frontFasciaW * 0.42, 0.012, 0.012]} />
                 <meshPhysicalMaterial
                   color={SCENE_PALETTE.chromeLight}
                   metalness={0.92}
@@ -947,21 +1015,34 @@ export function ProceduralCar({
             ))}
         </group>
 
-        {/* 5. ext_headlights (L & R pair) */}
+        {/* 5. ext_headlights (L & R pair with procedural dual-projector + LED DRL textures) */}
         <group name="ext_headlights" {...bindEvents('ext_headlights', exteriorInteractive)}>
           {[-1, 1].map((side) => (
             <mesh
               key={`headlight-${side}`}
-              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.61, frontFasciaZ - 0.018]}
+              position={[
+                side * (frontFasciaW * 0.365),
+                gc + lowerBodyH * 0.61,
+                frontFasciaZ - 0.018,
+              ]}
             >
-              <boxGeometry args={[bodyW * 0.19, lowerBodyH * 0.15, 0.056]} />
+              <boxGeometry args={[frontFasciaW * 0.21, lowerBodyH * 0.15, 0.056]} />
               <meshPhysicalMaterial
-                color={headlightVisual?.tintHex ?? SCENE_PALETTE.headlightGlow}
-                emissive={headlightVisual?.tintHex ?? SCENE_PALETTE.headlightGlow}
+                color={
+                  isXray
+                    ? (headlightVisual?.tintHex ?? SCENE_PALETTE.xrayGhostShell)
+                    : (headlightVisual?.tintHex ?? SCENE_PALETTE.envOverheadSoftbox)
+                }
+                map={!isXray ? textures.headlightMap : undefined}
+                emissive={
+                  headlightVisual?.tintHex ??
+                  (isXray ? SCENE_PALETTE.headlightGlow : SCENE_PALETTE.envOverheadSoftbox)
+                }
+                emissiveMap={!isXray ? textures.headlightEmissiveMap : undefined}
                 emissiveIntensity={
                   headlightVisual && headlightVisual.emissiveIntensity > 0
-                    ? Math.max(0.95, headlightVisual.emissiveIntensity + 0.45)
-                    : 0.85
+                    ? Math.max(1.15, headlightVisual.emissiveIntensity + 0.6)
+                    : 1.15
                 }
                 roughness={0.08}
                 metalness={0.18}
@@ -974,21 +1055,34 @@ export function ProceduralCar({
           ))}
         </group>
 
-        {/* 6. ext_taillights (L & R pair) */}
+        {/* 6. ext_taillights (L & R pair with procedural smoked LED blade textures) */}
         <group name="ext_taillights" {...bindEvents('ext_taillights', exteriorInteractive)}>
           {[-1, 1].map((side) => (
             <mesh
               key={`taillight-${side}`}
-              position={[side * (halfBodyW - 0.22), gc + lowerBodyH * 0.65, rearFasciaZ + 0.018]}
+              position={[
+                side * (rearFasciaW * 0.365),
+                gc + lowerBodyH * 0.65,
+                rearFasciaZ + 0.018,
+              ]}
             >
-              <boxGeometry args={[bodyW * 0.2, lowerBodyH * 0.14, 0.056]} />
+              <boxGeometry args={[rearFasciaW * 0.22, lowerBodyH * 0.14, 0.056]} />
               <meshPhysicalMaterial
-                color={taillightVisual?.tintHex ?? SCENE_PALETTE.taillightGlow}
-                emissive={taillightVisual?.tintHex ?? SCENE_PALETTE.taillightGlow}
+                color={
+                  isXray
+                    ? (taillightVisual?.tintHex ?? SCENE_PALETTE.xrayGhostShell)
+                    : (taillightVisual?.tintHex ?? SCENE_PALETTE.envOverheadSoftbox)
+                }
+                map={!isXray ? textures.taillightMap : undefined}
+                emissive={
+                  taillightVisual?.tintHex ??
+                  (isXray ? SCENE_PALETTE.taillightGlow : SCENE_PALETTE.envOverheadSoftbox)
+                }
+                emissiveMap={!isXray ? textures.taillightEmissiveMap : undefined}
                 emissiveIntensity={
                   taillightVisual && taillightVisual.emissiveIntensity > 0
-                    ? Math.max(0.95, taillightVisual.emissiveIntensity + 0.45)
-                    : 0.78
+                    ? Math.max(1.15, taillightVisual.emissiveIntensity + 0.6)
+                    : 1.1
                 }
                 roughness={0.1}
                 metalness={0.18}
@@ -1288,6 +1382,7 @@ export function ProceduralCar({
             width={wheelWidth}
             isLeft={cfg.isLeft}
             isXray={isXray}
+            tireTreadBumpMap={textures.tireTreadBumpMap}
             visual={getPartAndVisual(cfg.meshKey).visual}
             events={bindEvents(cfg.meshKey, exteriorInteractive)}
           />
@@ -1305,10 +1400,14 @@ export function ProceduralCar({
                 <mesh rotation={[0, 0, Math.PI / 2]}>
                   <cylinderGeometry args={[wr * 0.48, wr * 0.48, 0.034, 24]} />
                   <meshStandardMaterial
-                    color={brakeVisual?.tintHex ?? SCENE_PALETTE.brakeRotor}
+                    color={
+                      brakeVisual?.tintHex ??
+                      (isXray ? SCENE_PALETTE.brakeRotor : SCENE_PALETTE.envOverheadSoftbox)
+                    }
+                    map={!isXray ? textures.brakeRotorMap : undefined}
                     emissive={brakeVisual?.emissiveHex ?? SCENE_PALETTE.emissiveNone}
                     emissiveIntensity={brakeVisual?.emissiveIntensity ?? 0}
-                    metalness={0.86}
+                    metalness={0.84}
                     roughness={0.28}
                   />
                 </mesh>
